@@ -43,9 +43,9 @@ def main() -> int:
     for entry in manifest:
         target = paths.PUBLIC / f"{entry['id']}.pdf"
         try:
-            # URLError、SSLError、超时都是 OSError 的子类；IncompleteRead、RemoteDisconnected
-            # 这类断流/协议错误是 http.client.HTTPException 的子类，不是 OSError——两个都要
-            # catch，漏掉后者会让断流带着整条栈崩掉 main()，而不是记一行 FAIL 继续跑。
+            # URLError、SSLError、超时都是 OSError 的子类；IncompleteRead（读到一半被截断）
+            # 是 http.client.HTTPException 的子类，不是 OSError——两个都要 catch，漏掉后者
+            # 会让断流带着整条栈崩掉 main()，而不是记一行 FAIL 继续跑。
             data = target.read_bytes() if target.exists() else download(entry["url"])
         except (OSError, http.client.HTTPException) as e:
             failures.append(f"{entry['id']}: 下载失败 {e!r}")
