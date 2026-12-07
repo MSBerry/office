@@ -23,6 +23,8 @@ export async function createEngine({ cjkFallback = true }: { cjkFallback?: boole
 
 export async function openPdf(engine: any, path: string, password?: string) {
   const bytes = await readFile(path);
+  // ⚠️ 密码错也不会让 open() 本身抛：真正抛 DocPasswordRequired 的是后面第一次用文档的操作
+  // （比如 pages.list()），调用方校验密码对不对要包住那一步，不能只包这一行。
   return engine.open({ kind: 'bytes', bytes }, { scope: ['*'], password });
 }
 
