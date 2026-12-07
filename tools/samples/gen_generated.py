@@ -169,7 +169,7 @@ def gen_big() -> None:
     doc.save(path)
     size = path.stat().st_size
     if size < BIG_MIN_BYTES:
-        raise RuntimeError(f"big-520p.pdf 只有 {size:,} 字节，不到 200 MB：调高 _noise_jpeg 的 quality 再跑")
+        raise RuntimeError(f"big-520p.pdf 只有 {size:,} 字节，不到 200 MB：在 gen_big 的 sigma 候选里加更大的值再跑")
 
 
 def gen_scans() -> None:
@@ -181,7 +181,7 @@ def gen_scans() -> None:
         font = paths.NOTO_SANS_SC if n % 2 else paths.SIMSUN   # 一半黑体一半宋体
         jpeg = degrade(render_page(lines, font), seed=n)
         (paths.SCANS / f"scan-{n:02d}.jpg").write_bytes(jpeg)
-        (paths.SCANS / f"scan-{n:02d}.txt").write_text("\n".join(lines), encoding="utf-8")
+        (paths.SCANS / f"scan-{n:02d}.txt").write_text("\n".join(lines), encoding="utf-8", newline="")
         page = doc.new_page(width=595, height=842)
         page.insert_image(page.rect, stream=jpeg)
     doc.save(paths.SCANS / "scanned-doc.pdf")
