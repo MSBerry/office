@@ -20,10 +20,20 @@ SOURCES = [("generated", "脚本生成"), ("wps", "WPS 导出"), ("public", "公
 DIRS_TO_WIPE = [paths.GENERATED, paths.WPS, paths.SCANS]
 
 
+def _check_root_safe_to_wipe() -> None:
+    """删前防一次 KAIJUAN_SAMPLES 配错：路径太浅（像 F:\\ 或 F:\\tmp）或者落进仓库，都拒绝执行。"""
+    root = paths.ROOT.resolve()
+    if len(root.parts) < 3:
+        raise SystemExit(f"KAIJUAN_SAMPLES={root} 看起来太浅（像盘根或 F:\\tmp），拒绝删除，请指到样本专用目录")
+    if root == paths.REPO or paths.REPO in root.parents:
+        raise SystemExit(f"KAIJUAN_SAMPLES={root} 落在仓库 {paths.REPO} 里，拒绝删除")
+
+
 def main() -> int:
+    _check_root_safe_to_wipe()
     for d in DIRS_TO_WIPE:
-        assert paths.ROOT in d.parents, f"{d} 不在 {paths.ROOT} 之下，拒绝删除"
-        shutil.rmtree(d, ignore_errors=True)
+        if d.exists():
+            shutil.rmtree(d)  # 不吞异常：锁住的文件要让 build 炸出来，别悄悄留着变成下次的脏数据
     paths.ensure_dirs()
     here = paths.REPO / "tools" / "samples"
     for step in STEPS:
