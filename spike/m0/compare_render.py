@@ -11,7 +11,7 @@ import pathlib
 import fitz
 from PIL import Image
 
-from imgdiff import FLAG_BLOB, _largest_blob, _orphan_mask, diff_ratio
+from imgdiff import FLAG_BLOB, _blob_mask, _largest_blob, _link_mask, _orphan_mask, diff_ratio
 
 OUT = pathlib.Path(os.environ.get("KAIJUAN_M0_OUT", r"F:\tmp\kaijuan-m0-out")) / "render"
 SAMPLES = pathlib.Path(os.environ.get("KAIJUAN_SAMPLES", r"F:\tmp\kaijuan-samples"))
@@ -28,26 +28,6 @@ def _link_rects(doc: "fitz.Document", page_index: int, scale: float, pad: int = 
         r = ln["from"] * scale
         rects.append((int(r.x0) - pad, int(r.y0) - pad, int(r.x1) + pad + 1, int(r.y1) + pad + 1))
     return tuple(rects)
-
-
-def _blob_mask(orphan, rects: tuple):
-    """从共享的原始孤立墨块掩码里抠掉 rects，得到 isolated_ink_blob 同口径的掩码（给截图用，不重算 _ink_planes）。"""
-    mask = orphan.copy()
-    for x0, y0, x1, y1 in rects:
-        mask[max(y0, 0):y1, max(x0, 0):x1] = False
-    return mask
-
-
-def _link_mask(orphan, rects: tuple):
-    """从共享的原始孤立墨块掩码里只留 rects 内部，得到 linked_ink_blob 同口径的掩码（给截图用）。"""
-    import numpy as np
-
-    if not rects:
-        return np.zeros_like(orphan)
-    inside = np.zeros_like(orphan)
-    for x0, y0, x1, y1 in rects:
-        inside[max(y0, 0):y1, max(x0, 0):x1] = True
-    return orphan & inside
 
 
 def _save_crops(png_a: pathlib.Path, png_b: pathlib.Path, name: str, orphan, k: int = 3, pad: int = 20) -> list[dict]:
