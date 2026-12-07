@@ -179,7 +179,7 @@ def cmd_incr(original_path: str, updated_path: str) -> dict:
     """列出新旧两份文档里每一个不同的对象（新增、被删、或内容变了），以及改写对象相对原文件
     改了哪些键。
 
-    ⚠️ 不按追加段字节扫描：对象流（/Type /ObjStm）成员对象从来不会以字面的 "N G obj" 形式出现
+    不按追加段字节扫描：对象流（/Type /ObjStm）成员对象从来不会以字面的 "N G obj" 形式出现
     在追加段字节里（它们被打包压缩进容器流），按字节正则找只能看见容器本身，看不见成员被改了什么
     ——2026-12-07 用 signed-objstm-tamper.pdf 实测验证：cantoo 用 useObjectStreams 增量保存重写
     一条已有批注时，批注的新内容整个被塞进一个新 ObjStm，旧的按字节扫描法对这份文件完全失明。
@@ -190,8 +190,15 @@ def cmd_incr(original_path: str, updated_path: str) -> dict:
 
     这里比的是对象的原始值，不解密：加密文件里的字符串本身会带各自的 IV，同一段文本在原文件
     和新文件里加密出来的密文天然不同，于是每个被改写的旧对象只要带字符串就会显得"整个都变了"，
-    changedKeys 对加密文件没有区分度。这个子命令只在未加密文件上用。
+    changedKeys 对加密文件没有区分度。这个子命令只在未加密文件上用——传加密文件进来不抛
+    traceback，打一行 JSON 错误退出码 2（见下面 needs_pass 检查），不让调用方收到裸 traceback
+    混进本该是单行 JSON 的 stdout。
     """
+    for p in (original_path, updated_path):
+        if fitz.open(p).needs_pass:
+            print(json.dumps({"error": f"incr 只用于未加密文件：{p} 已加密"}))
+            sys.exit(2)
+
     with open(original_path, "rb") as f:
         original = f.read()
     with open(updated_path, "rb") as f:
@@ -220,9 +227,14 @@ def cmd_incr(original_path: str, updated_path: str) -> dict:
             objects.append({"xref": xref, "type": None, "subtype": None, "isNew": False, "deleted": True})
             continue
         info = _xref_type_subtype(upd_doc, xref)
-        if info["type"] in ("ObjStm", "XRef"):
-            continue   # 容器本身不审：成员对象已经各自以自己的 xref 被比过一遍
         is_new = old is None
+        # ⚠️ 只有"新对象本来就是容器"或"旧对象本来就是同一种容器被原样重写"才跳过：别只看
+        # 新文档这一侧的 /Type。2026-12-07 用 signed-content-as-XRef.pdf 实测抓到的绕过——
+        # 一个普通内容流被改写时顺手把 /Type 改成 /XRef，新文档里看它确实长得像容器，就被当
+        # 容器跳过，篡改过的内容原样溜过去了（MuPDF 照样把改过的内容当正文渲染出来，只是
+        # xref 表选路没选中它）。只看新文档的 /Type 等于让"自称是什么"替代"原来是什么"。
+        if info["type"] in ("ObjStm", "XRef") and (is_new or _xref_type_subtype(orig_doc, xref)["type"] == info["type"]):
+            continue   # 容器本身不审：成员对象已经各自以自己的 xref 被比过一遍
         entry = {"xref": xref, **info, "isNew": is_new}
         if not is_new:
             orig_keys = set(orig_doc.xref_get_keys(xref))

@@ -21,14 +21,15 @@ GOV_LINES = [
 ]
 
 # 第 4 项要在加密结果里找这些标记，所以它们必须真的写进了标题、作者、批注、书签、正文和 Catalog。
-# catalog 这一条单独存在的理由要落在被测的 cantoo/pdf-lib 身上：它从不加密字符串本身——加密只
-# 覆盖它决定要塞进对象流（ObjStm）的那些对象，Info/批注/outline 这几类会被收进加密的 ObjStm，
-# Catalog 和 Page 不会（二者本身仍是加密文件里的普通对象，只是不参与"塞进 ObjStm"这条打包）。
-# 字符串不在任何加密对象里就测不出"加密漏了明文"这类漏洞，所以单独留一个 catalog 标记，专门盯
-# Catalog 自己的 /Lang 字符串有没有被漏成明文——title/author/note/bookmark 四个标记测的是
-# "该进 ObjStm 的对象有没有真的被加密"，catalog 标记测的是另一半："不进 ObjStm 的对象有没有
-# 被漏掉"。body 在页面内容流里（2026-12-07 实测 leak-markers.pdf：body 是 content stream 里
-# Tj 的十六进制操作数，作为流内容随页面一起加密），和 catalog 一样不是对象流成员。
+# catalog 这一条单独存在的理由要落在被测的 cantoo/pdf-lib 身上：它加密的单位是"流"本身（含
+# ObjStm 这种流），但从不加密字符串这种值类型——字符串能不能被保护，纯粹看它是不是恰好活在
+# 某个流里面。title/author/note/bookmark 这几类会被 cantoo 收进 ObjStm（流，整体加密），字符串
+# 就跟着被保护；Catalog 和 Page 从不被 cantoo 塞进 ObjStm，字符串若直接写在 Catalog 的字典键
+# 上（比如 /Lang）就不活在任何流里，不会被这条"加密流"的机制覆盖到——这正是 catalog 标记要测
+# 的东西：title/author/note/bookmark 测"该被流覆盖的字符串有没有真的被保护"，catalog 标记测
+# 另一半："没被任何流覆盖的字符串是不是真的会被漏成明文"。body 在页面内容流里（2026-12-07
+# 实测 leak-markers.pdf：body 是 content stream 里 Tj 的十六进制操作数，作为流内容随页面一起
+# 加密），和 catalog 一样不是对象流成员，但 body 活在页面内容流（也是流）里所以仍被保护。
 MARKERS = {
     "title": "KAIJUAN-SECRET-TITLE",
     "author": "KAIJUAN-SECRET-AUTHOR",

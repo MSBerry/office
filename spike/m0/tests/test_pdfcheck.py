@@ -2,11 +2,13 @@
 漏报会让第 4 项给出「加密没问题」的假结论（这条口径的边界见 pdfcheck.find_plaintext 的注释：
 换一套被测库、换成非 Flate 过滤器就要重新核实）。
 incr / survive 两组用例的 PDF 都是本文件里用 fitz 现搭的最小样本，不是编的断言。"""
+import json
 import re
 import shutil
 import zlib
 
 import fitz
+import pytest
 
 from pdfcheck import cmd_incr, cmd_incrcheck, cmd_survive, find_plaintext
 
@@ -185,6 +187,64 @@ def test_incrcheck_清空页面Annots会被标出(tmp_path):
     result = cmd_incrcheck(str(base), str(updated))
     assert result["unexpected"] != []
     assert any(str(page_xref) in u for u in result["unexpected"])
+
+
+# 钉住：篡改——增量更新凭空新增一个孤立的 /Type /Sig 对象（谁都没引用它），_NEW_FORBIDDEN_TYPES
+# 该拦住——合规的增量更新不会在第一次签名之外再造签名对象
+def test_incrcheck_新增孤立Sig对象会被标出(tmp_path):
+    base = _base_with_annot(tmp_path)
+    updated = tmp_path / "updated.pdf"
+    shutil.copy(base, updated)
+    doc = fitz.open(str(updated))
+    sig_xref = doc.get_new_xref()
+    doc.update_object(sig_xref, "<< /Type /Sig /Filter /Adobe.PPKLite >>")
+    doc.saveIncr()
+    doc.close()
+
+    result = cmd_incrcheck(str(base), str(updated))
+    assert result["unexpected"] != []
+    assert any(str(sig_xref) in u and "Sig" in u for u in result["unexpected"])
+
+
+# 钉住：篡改——把既有批注对象整个标成自由号（xref 表项变成 "0000000000 65535 f"）。
+# fitz 读这种对象时不抛异常、也不报越界，xref_object 直接返回字面 "null"、xref_get_keys
+# 变空列表——不走 cmd_incr 的 deleted 分支（那个分支只接 xref 越界/读取异常的情形），而是落进
+# "新旧对象不等→当成被改写"这条通用路径，changedKeys 显示旧对象的每个键都"消失"了。两条路径
+# 殊途同归：只要结果进了 unexpected 就算过，不强求具体用哪种 label。
+def test_incrcheck_既有对象被标成自由号会被标出(tmp_path):
+    base = _base_with_annot(tmp_path)
+    doc = fitz.open(str(base))
+    annot_xref = next(doc[0].annots()).xref
+    doc.close()
+
+    updated = tmp_path / "updated.pdf"
+    shutil.copy(base, updated)
+    doc2 = fitz.open(str(updated))
+    doc2._deleteObject(annot_xref)
+    doc2.saveIncr()
+    doc2.close()
+
+    result = cmd_incrcheck(str(base), str(updated))
+    assert result["unexpected"] != []
+    assert any(str(annot_xref) in u for u in result["unexpected"])
+
+
+# 钉住：incr/incrcheck 碰到加密文件不该抛裸 traceback 把 stdout 搞花——传两份未认证密码就能
+# 打开的加密文件进去，该打一行 JSON 错误、退出码 2，而不是让 fitz 读 xref 时炸出未接的异常
+def test_incr_碰到加密文件给出JSON错误而不是抛异常(tmp_path, capsys):
+    path = tmp_path / "encrypted.pdf"
+    doc = fitz.open()
+    doc.new_page()
+    doc.save(str(path), encryption=fitz.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="user")
+    doc.close()
+
+    with pytest.raises(SystemExit) as exc_info:
+        cmd_incr(str(path), str(path))
+    assert exc_info.value.code == 2
+
+    out = json.loads(capsys.readouterr().out)
+    assert "已加密" in out["error"]
+    assert str(path) in out["error"]
 
 
 # 钉住：篡改——改写页面内容流本身（正文），streamChanged 该被标出，不能被当成普通 Page 改动放过
