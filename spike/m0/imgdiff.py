@@ -1,6 +1,14 @@
-"""两张渲染图的差异度量：合到白底、转灰度、轻微模糊（抵消两个引擎抗锯齿的差别），再数明显不同的像素占比。"""
+"""两张渲染图的差异度量：整页比例（diff_ratio，粗筛/趋势用）+ 孤立墨块（isolated_ink_blob，判页面是否缺字缺图用）。
+
+diff_ratio 的问题是分母是整页像素数：一个 12pt 字缺一笔只占几十个像素，淹没在几十万像素的分母里，
+比例远低于任何能用的筛查阈值（实测见 compare_render.py 的 FLAG_BLOB 注释）。isolated_ink_blob
+不看比例，只看「这块墨迹两边都有，还是只有一边有」，缺字缺图会留下一块孤立墨块，抗锯齿不会。
+"""
 import numpy as np
 from PIL import Image, ImageFilter
+from scipy import ndimage
+
+_NEIGHBORHOOD = ndimage.generate_binary_structure(2, 2)
 
 
 def _gray(img: Image.Image, size: tuple[int, int] | None = None) -> np.ndarray:
@@ -17,3 +25,75 @@ def diff_ratio(a: Image.Image, b: Image.Image, threshold: int = 64) -> float:
     ga = _gray(a)
     gb = _gray(b, size=a.size)
     return float((np.abs(ga - gb) > threshold).mean())
+
+
+def _rgb_on_white(img: Image.Image, size: tuple[int, int] | None = None) -> np.ndarray:
+    rgba = img.convert("RGBA")
+    flat = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba).convert("RGB")
+    if size and flat.size != size:
+        flat = flat.resize(size, Image.Resampling.BILINEAR)
+    return np.asarray(flat)
+
+
+# 合到白底后取 min(R,G,B)，不转灰度：灰度把纯黄高亮（226,226,0）加权成 226，比阈值 64 还亮，
+# 整块高亮在灰度下「看不见」；min(R,G,B) 把它按蓝通道算成 0，和缺字的黑色文字一样「有墨」。
+STRONG = 128   # 按蓝通道算的「有墨」硬阈值：128 落在純黑文字（~0）和白底（255）正中间，离两边都远
+HYST = 48      # 滞后带：PDFium 把细线画成黑、MuPDF 画成灰，不加这条带，细线在两边灰度不同会被判成「单边有墨」
+LOCAL = 24     # 局部对比阈值：配合 BG_WIN 判断「比周围暗」，不是和白色比
+BG_WIN = 9     # 局部背景窗口：IRS 表单的浅青色底（约 220,255,255）按绝对阈值 STRONG+HYST 仍判「有墨」，
+               # 这块底上缺一行字会判不出来；改成跟 9x9 窗口内的局部背景比，缺字才会在局部变亮
+
+
+def _ink_planes(img: Image.Image, size: tuple[int, int] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    v = _rgb_on_white(img, size).min(axis=2).astype(np.int16)
+    bg = ndimage.maximum_filter(v, size=BG_WIN)
+    strong = v < STRONG
+    visible = (v < STRONG + HYST) | ((bg - v) > LOCAL)
+    return strong, visible
+
+
+def _largest_blob(mask: np.ndarray) -> int:
+    if not mask.any():
+        return 0
+    # 膨胀 2 px 再连通：同一处缺陷留下的孤立墨块常常被抗锯齿切成好几小块，不并起来会各算各的，小于阈值被漏判
+    grown = ndimage.binary_dilation(mask, structure=np.ones((3, 3), bool), iterations=2)
+    lab, n = ndimage.label(grown, structure=np.ones((3, 3), bool))
+    return int(np.bincount(lab[mask], minlength=n + 1)[1:].max())
+
+
+def _orphan_mask(a: Image.Image, b: Image.Image, r: int = 1) -> np.ndarray:
+    """孤立墨块的原始布尔掩码，不做矩形抠除——isolated_ink_blob 和 linkBlob 共用这一步，
+    前者抠掉 exclude_rects 再找最大连通块，后者反过来只看矩形框里面有多大的连通块。"""
+    sa, va = _ink_planes(a)
+    sb, vb = _ink_planes(b, size=a.size)
+    near_a = ndimage.binary_dilation(va, structure=_NEIGHBORHOOD, iterations=r)
+    near_b = ndimage.binary_dilation(vb, structure=_NEIGHBORHOOD, iterations=r)
+    return (sa & ~near_b) | (sb & ~near_a)
+
+
+def isolated_ink_blob(a: Image.Image, b: Image.Image, exclude_rects: tuple = (), r: int = 1) -> int:
+    """a、b 其中一边有「明显的墨」、另一边连 r px 范围内都看不出痕迹的最大连通块，单位像素。
+
+    exclude_rects 传 (x0,y0,x1,y1) 的像素坐标元组，命中的区域直接从结果里抠掉——
+    调用方用它排除 PDF Link 注释矩形（EmbedPDF 画 /Border 方框，MuPDF 不画，那是两个引擎对
+    规范的不同取舍，不是「谁漏画了内容」，报告里单独算 linkBlob，不能在这个分数里静默吞掉）。
+    """
+    orphan = _orphan_mask(a, b, r)
+    for x0, y0, x1, y1 in exclude_rects:
+        orphan[max(y0, 0):y1, max(x0, 0):x1] = False
+    return _largest_blob(orphan)
+
+
+def linked_ink_blob(a: Image.Image, b: Image.Image, rects: tuple, r: int = 1) -> int:
+    """跟 isolated_ink_blob 互补：只看 rects 矩形框内部的最大孤立墨块，单位像素。
+
+    调用方拿它给 PDF Link 注释矩形单独算分——EmbedPDF 画 /Border 方框、MuPDF 不画，这块差异
+    不该被 isolated_ink_blob 抠掉之后就当不存在，要单独报出来（见 compare_render.py 的 linkBlob）。
+    """
+    if not rects:
+        return 0
+    orphan = _orphan_mask(a, b, r)
+    inside = np.zeros_like(orphan)
+    for x0, y0, x1, y1 in rects:
+        inside[max(y0, 0):y1, max(x0, 0):x1] = True
+    return _largest_blob(orphan & inside)
