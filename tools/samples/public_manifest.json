@@ -1,0 +1,92 @@
+[
+  {
+    "id": "arxiv-attention",
+    "category": "论文（LaTeX）",
+    "url": "https://arxiv.org/pdf/1706.03762v7",
+    "sha256": "bdfaa68d8984f0dc02beaca527b76f207d99b666d31d1da728ee0728182df697"
+  },
+  {
+    "id": "irs-f1040",
+    "category": "表单（AcroForm）",
+    "url": "https://www.irs.gov/pub/irs-pdf/f1040.pdf",
+    "sha256": "b9c7d6f6027374fdd5dc4688bd9c8b1098084fabe719910aa2607c8e897ee2ef"
+  },
+  {
+    "id": "gov-catalog-2004",
+    "category": "政府公文（嵌宋体子集）",
+    "url": "https://www.gov.cn/zhengce/pdfFile/2004_PDF.pdf",
+    "sha256": "51467c83372aa6cd1926fef68685a1516d9f4abdb8c4f210181644139c60033d"
+  },
+  {
+    "id": "gov-catalog-2023",
+    "category": "政府公文（嵌宋体子集）",
+    "url": "https://www.gov.cn/zhengce/pdfFile/2023_PDF.pdf",
+    "sha256": "e3b98fd2e817b3ecbd5e278eda48c30951b09103a77456e95aecc890704440d2"
+  },
+  {
+    "id": "pdfjs-tracemonkey",
+    "category": "论文（pdf.js 默认示例）",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/ea88574477e5de8e5150930f61637b05e64f575f/web/compressed.tracemonkey-pldi-09.pdf",
+    "sha256": "3662ff519e485810520552bf301d8c3b2b917fd2f83303f4965d7abed367e113"
+  },
+  {
+    "id": "pdfjs-TAMReview",
+    "category": "Type1 字体老论文",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/ea88574477e5de8e5150930f61637b05e64f575f/test/pdfs/TAMReview.pdf",
+    "sha256": "a6db6d2f5e4f97e1e28a5919a875a40b89e38d0229b33cc023ca4d353f3ab3ec"
+  },
+  {
+    "id": "pdfjs-annotation-freetext",
+    "category": "批注",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/ea88574477e5de8e5150930f61637b05e64f575f/test/pdfs/annotation-freetext.pdf",
+    "sha256": "318ed4bead93fa6ff023571b17ddca41e82fe2347b497ea24903a11e1892fb71"
+  },
+  {
+    "id": "pdfjs-annotation-highlight",
+    "category": "批注",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/ea88574477e5de8e5150930f61637b05e64f575f/test/pdfs/annotation-highlight.pdf",
+    "sha256": "72b6387356ccfdfb95a0a5eff5e1ceb9b7667019807d7b04abaf64dad7ea143a"
+  },
+  {
+    "id": "pdfjs-blendmode",
+    "category": "混合模式",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/ea88574477e5de8e5150930f61637b05e64f575f/test/pdfs/blendmode.pdf",
+    "sha256": "39ce34c2d32738c7c94970fd76559ecb9efd671f5ab99e515a853674e7a824ce"
+  },
+  {
+    "id": "pdfjs-cmykjpeg",
+    "category": "CMYK JPEG（压缩时必须原样保留）",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/ea88574477e5de8e5150930f61637b05e64f575f/test/pdfs/cmykjpeg.pdf",
+    "sha256": "659d6b19912f63db988b0b26b9bde0e6d8100667ef162051a4a84ea8e5b90272"
+  },
+  {
+    "id": "pdfjs-calrgb",
+    "category": "CalRGB 色彩空间",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/ea88574477e5de8e5150930f61637b05e64f575f/test/pdfs/calrgb.pdf",
+    "sha256": "c59544af2bdce1e53e28359a8320f26c90f7f5fcf7b294c3d2d8a35abccd9428"
+  },
+  {
+    "id": "pdfjs-form_two_pages",
+    "category": "表单",
+    "url": "https://raw.githubusercontent.com/mozilla/pdf.js/ea88574477e5de8e5150930f61637b05e64f575f/test/pdfs/form_two_pages.pdf",
+    "sha256": "6d7c608d0102fa1e1b3cbc2c3b0a989783e90f84ff1a7fe7cbdb6dc2a1b60fbd"
+  },
+  {
+    "id": "nasa-earth-as-art",
+    "category": "大图电子书（公有领域）",
+    "url": "https://www.nasa.gov/wp-content/uploads/2021/06/703154main_earth_art-ebook.pdf",
+    "sha256": "89607e2958a2cc054caf605757b0ab127129204629b1302653e4732b2b839100"
+  },
+  {
+    "id": "beida-rikan-1924-12-04",
+    "category": "真实扫描件（繁体竖排，1924）",
+    "url": "https://archive.org/download/beida-rikan-1924.12.04/1924.12.04%20%E7%AC%AC%E4%B8%80%E5%8D%83%E4%BA%94%E7%99%BE%E5%85%AB%E5%8D%81%E4%BA%94%E5%8F%B7%20.pdf",
+    "sha256": "9d94901fe9b38fd8d7494ccd3d1b62542785aec4639650b7d4def59e9fd27de0"
+  },
+  {
+    "id": "shanghai-huabao-1925-06-06",
+    "category": "真实扫描画报（1925）",
+    "url": "https://archive.org/download/shanghai-huabao-1925.06.06/1925.06.06.pdf",
+    "sha256": "3e20ae3163c075beaa24f053096103858bb7b4ac3efe70fb24728087617928e5"
+  }
+]
