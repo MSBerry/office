@@ -2,6 +2,8 @@
 
 第 5 项附带验证「只加批注的增量保存不破坏原签名」要用它。
 签的是 annotated.pdf（PyMuPDF 输出，结构干净），所以必须先跑 gen_generated.py。
+用的是不限制后续编辑的普通签名（没有 /DocMDP）：第 5 项要在这份文件上加批注再增量保存，
+改成证书签名（P=1）会让 EmbedPDF 拒绝写入。
 """
 import datetime
 import pathlib
@@ -38,10 +40,8 @@ def main() -> None:
     key_path, cert_path = _self_signed(paths.GENERATED)
     signer = signers.SimpleSigner.load(key_file=str(key_path), cert_file=str(cert_path))
     with open(paths.GENERATED / "annotated.pdf", "rb") as inf:
-        # strict=False：annotated.pdf 是 PyMuPDF 输出，xref 里对象 0 的自由链表头写成
-        # "65536 f"（6 位），PDF 规范要求这里是定长 5 位的 "65535 f"。pyHanko 默认严格模式
-        # 会直接报 PdfStrictReadError 拒绝读取；这是 PyMuPDF 的输出惯例问题，不是文件结构损坏，
-        # 放宽到非严格模式即可正常增量追加。
+        # ⚠️ 别去掉 strict=False：annotated.pdf（PyMuPDF 输出）xref 里对象 0 的自由链表头
+        # 写成 6 位的 "65536 f"，不是规范要求的定长 5 位 "65535 f"，严格模式会直接报错拒读。
         writer = IncrementalPdfFileWriter(inf, strict=False)
         meta = signers.PdfSignatureMetadata(field_name="Signature1")
         with open(paths.GENERATED / "signed.pdf", "wb") as outf:
