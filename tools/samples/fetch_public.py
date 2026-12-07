@@ -5,6 +5,7 @@
 """
 import argparse
 import hashlib
+import http.client
 import json
 import sys
 import urllib.request
@@ -42,17 +43,25 @@ def main() -> int:
     for entry in manifest:
         target = paths.PUBLIC / f"{entry['id']}.pdf"
         try:
+            # URLError、SSLError、超时都是 OSError 的子类；IncompleteRead、RemoteDisconnected
+            # 这类断流/协议错误是 http.client.HTTPException 的子类，不是 OSError——两个都要
+            # catch，漏掉后者会让断流带着整条栈崩掉 main()，而不是记一行 FAIL 继续跑。
             data = target.read_bytes() if target.exists() else download(entry["url"])
-        except OSError as e:   # URLError、超时都是 OSError 的子类
-            failures.append(f"{entry['id']}: 下载失败 {e}")
+        except (OSError, http.client.HTTPException) as e:
+            failures.append(f"{entry['id']}: 下载失败 {e!r}")
             continue
         status, digest = check_entry(entry, data, args.pin)
         if status in ("ok", "pinned"):
             target.write_bytes(data)
             if digest:
                 entry["sha256"] = digest
-        else:
-            failures.append(f"{entry['id']}: {status}")
+        elif status == "mismatch":
+            failures.append(
+                f"{entry['id']}: 哈希不一致。本地缓存坏了就删掉 {target} 重跑；"
+                f"上游确实换了文件，确认后把清单里这条的 sha256 改成 null 再用 --pin 固定"
+            )
+        else:   # unpinned
+            failures.append(f"{entry['id']}: 清单里还没有哈希，用 --pin 固定")
         print(f"{status:9} {entry['id']}  {len(data):,} bytes")
     if args.pin:
         MANIFEST.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")

@@ -1,4 +1,8 @@
 """校验规则：上游换了文件只报错、不覆盖，要不要重新固定由人决定。"""
+import http.client
+import json
+
+import fetch_public
 from fetch_public import check_entry, sha256
 
 DATA = b"%PDF-1.7 sample"
@@ -22,3 +26,25 @@ def test_未固定且没带pin时报错():
 # 钉住：带 --pin 时返回要写回清单的哈希
 def test_未固定带pin时返回要写回的哈希():
     assert check_entry({"sha256": None}, DATA, pin=True) == ("pinned", sha256(DATA))
+
+
+# 钉住：IncompleteRead 不是 OSError，只 catch OSError 会让整次运行带着栈崩掉
+def test_下载中途断开只记失败不崩溃(monkeypatch, tmp_path, capsys):
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps([{"id": "flaky", "category": "x", "url": "https://example.invalid/x.pdf", "sha256": None}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(fetch_public, "MANIFEST", manifest_path)
+    monkeypatch.setattr(fetch_public.paths, "PUBLIC", tmp_path)
+    monkeypatch.setattr(fetch_public.paths, "ensure_dirs", lambda: None)
+
+    def raise_incomplete_read(url):
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(fetch_public, "download", raise_incomplete_read)
+    monkeypatch.setattr("sys.argv", ["fetch_public.py"])
+
+    assert fetch_public.main() == 1
+    assert list(tmp_path.iterdir()) == [manifest_path]
+    assert "FAIL" in capsys.readouterr().err
