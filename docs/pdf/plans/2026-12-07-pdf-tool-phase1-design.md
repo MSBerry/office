@@ -50,11 +50,11 @@
 
 | 用途 | 选型 | 许可证 |
 |---|---|---|
-| 显示、批注、页面操作、保存 | EmbedPDF（PDFium wasm） | Apache-2.0（PDFium 本体 BSD-3 / Apache-2.0） |
+| 显示、批注、页面操作、保存 | EmbedPDF 3.x（`@embedpdf/engine`，PDFium wasm） | Apache-2.0（PDFium 本体 BSD-3 / Apache-2.0） |
 | 加密 / 解密 | `@cantoo/pdf-lib` 2.x | MIT |
 | 图片重新编码、格式转换 | sharp | Apache-2.0 |
-| OCR | PaddleOCR PP-OCRv5 模型 + onnxruntime-node | Apache-2.0 / MIT |
-| 嵌入中文字体 | 思源黑体 | SIL OFL |
+| OCR | PaddleOCR（PP-OCRv5 / v6，由 M0 选定）+ ppu-paddle-ocr + onnxruntime-node | Apache-2.0 / MIT |
+| 嵌入中文字体、缺字体时的中文回退 | Noto Sans SC（`@embedpdf/fonts-sc` 自带，即思源黑体的 Noto 版） | SIL OFL |
 | 打包与自动更新 | electron-builder + electron-updater | MIT |
 
 ### 为什么选 PDFium，不选 pdf.js
@@ -72,7 +72,7 @@
 
 ### 退路
 
-EmbedPDF 还比较新（3.x 版）。M0 技术验证（§10）里的渲染保真、大文件、不嵌字体的中文三项**任何一项不过**，
+EmbedPDF 还比较新（3.x 版）。M0 技术验证（§10）里的渲染保真、大文件两项**任何一项不过**，
 就整体切到 **Electron + pdf.js + cantoo/pdf-lib**。外壳和界面层不受影响。
 
 ### 已知的依赖缺陷
@@ -81,6 +81,11 @@ EmbedPDF 还比较新（3.x 版）。M0 技术验证（§10）里的渲染保真
   **1.x 版不能加密，必须用 2.x。**
 - `@cantoo/pdf-lib` 2.11.1 据报**不加密裸字符串对象**（M0 验证第 4 项）。
 - EmbedPDF 的 wasm 里还编进了其他库，但它的包只附了自己的许可声明（embedpdf/embed-pdf-viewer#1122），需要手工补齐。
+- EmbedPDF 3.6.0 的 **Windows 原生运行时**（`engine-runtime-win32-x64`）一启动就报
+  `the last-resort font did not register`，wasm 版正常（2026-12-07 本机 Node 24.14 实测）。
+  Node 侧（任务进程）一律显式指定 `runtime: { prefer: 'wasm' }`。
+- **不配中文回退字体时，不嵌字体的中文会整段消失**，连方块都不显示（2026-12-07 探针实测，
+  手写的仿宋_GB2312 不嵌字体样本）。所以 Noto Sans SC 回退字体是**必配项**，不是可选项。
 - sharp 的预编译包不带 HEIC 解码器，所以不支持 HEIC。
 
 ## 4. 架构
@@ -203,11 +208,12 @@ src/shared/                IPC 与任务协议的类型
 - **去密码**：必须输入正确的密码，不做破解。
 - **OCR**：
   1. 逐页检查有没有文字，已有文字的页跳过。
-  2. 没有文字的页按 300 DPI 渲染，交给 PaddleOCR PP-OCRv5（中英文）识别出文字和位置。
+  2. 没有文字的页按 300 DPI 渲染，交给 PaddleOCR（中英文）识别出文字和位置。
   3. 把识别结果按原位置写成**隐形文字层**：页面外观不变，但可以搜索、可以复制。
   - 隐形文字层的字体沿用 Tesseract 的做法，**嵌一个「没有字形」的字体**，只负责把字码映射回 Unicode。
     ⚠️ 不要改成嵌思源黑体：文字本来就不显示，嵌整套字库只会让每份文件凭空变胖。每页实际多出多少体积未测。
-  - 模型随安装包内置，完全离线。内置 mobile 版还是 server 版，由 M0 测定。
+  - 模型随安装包内置，完全离线。内置哪一版（PP-OCRv5 mobile / server，PP-OCRv6 small / medium）由 M0 测定。
+    ⚠️ 别直接用 ppu-paddle-ocr 的默认模型（PP-OCRv6 tiny）：它的字典只有约 6900 字，会丢生僻汉字。
   - onnxruntime-node 只打包 Windows x64 的原生库。安装包总大小未测。
 
 ## 8. 出错处理
@@ -281,15 +287,15 @@ M1–M5 的工期等 M0 做完再估。
 
 | # | 验证什么 | 过关标准 | 不过关怎么办 |
 |---|---|---|---|
-| 1 | 渲染保真 | 10 份样本（WPS 导出的中文合同、LaTeX 论文、表单、扫描件、pdf.js 语料里的异常文件）在 EmbedPDF 和 Edge 中逐页对比，没有明显差异 | **整体切到路线 B** |
-| 2 | 大文件 | 一份 ≥500 页、≥200 MB 的文件能打开；首屏渲染时间不超过 Edge 打开同一文件的 2 倍 | **整体切到路线 B** |
+| 1 | 渲染保真 | 10 份样本（WPS 导出的中文合同、LaTeX 论文、表单、扫描件、pdf.js 语料里的异常文件）用 EmbedPDF 和 MuPDF 各渲染一遍，脚本逐页比对筛出差异大的页，这些页再人工对照 Edge 打开的效果；人工看下来没有缺字、缺图、错位 | **整体切到路线 B** |
+| 2 | 大文件 | 一份 ≥500 页、≥200 MB 的文件：打开并渲染第 1 页 ≤ 3 秒，之后渲染任意一页 ≤ 1 秒，进程内存峰值 < 2 GB（产品取值：超过就是用户能感到的卡）；同时记下 MuPDF 原生渲染的耗时作参照 | **整体切到路线 B** |
 | 3 | 中文字体嵌入体积 | 用 PDFium 写一行中文水印后，文件增量 < 1 MB（说明只嵌入了用到的字） | 写字改用 cantoo/pdf-lib + fontkit 子集化 |
 | 4 | 加密是否漏掉字符串 | 加密后的文件里，标题、批注内容等字符串都不是明文 | 加密后自查一遍，发现明文字符串就报错，不输出文件 |
 | 5 | 带打开密码的文件改完保存 | 加批注保存后，不输密码打不开，输了密码能打开且批注还在 | 保存时用 cantoo/pdf-lib 按原密码重新加密 |
-| 6 | PDFium wasm 能否在任务进程（Node）里运行 | 在 utilityProcess 里能完成合并和渲染 | 任务进程里的页面操作改用 cantoo/pdf-lib |
-| 7 | OCR 模型选型 | 用 ≥20 页合成扫描件对比 mobile 版和 server 版的字准确率、每页耗时，再拿几页真实公版扫描件人工看效果 | 两个指标取舍后再定内置哪个 |
+| 6 | PDFium wasm 能否在任务进程（Node）里运行 | 在 Node 子进程里能完成合并和渲染（M0 还没有 Electron，用 `child_process.fork` 代替 utilityProcess，M1 再在真 utilityProcess 里复核）。原生运行时启动失败已知，见 §3 | 任务进程里的页面操作改用 cantoo/pdf-lib |
+| 7 | OCR 模型选型 | 用 ≥20 页合成扫描件对比 PP-OCRv5 mobile / server、PP-OCRv6 small / medium 的字错误率和每页耗时，再拿几页真实公版扫描件人工看效果 | 两个指标取舍后再定内置哪个 |
 | 8 | 压缩参数 | 用 ≥10 份含图片的样本（WPS 导出的图文稿、公开下载的宣传册类文件），测出三档参数下的体积和观感 | 这一项只是测定参数，没有过不过关 |
-| 9 | 不嵌字体的中文 PDF | PDFium 在 WebAssembly 里读不到系统字体。用不嵌字体的政府公文测试，中文要能正常显示（不缺字、不出方块） | 给 PDFium 注册内置的 Noto 中文字体作为缺字体时的替代；EmbedPDF 不支持注册替代字体就**整体切到路线 B** |
+| 9 | 不嵌字体的中文 PDF | PDFium 在 WebAssembly 里读不到系统字体。用不嵌字体的政府公文测试，中文要能正常显示（不缺字、不出方块）。2026-12-07 探针：手写样本不配回退字体时中文整段消失，配上 `fallbackFonts` 的 Noto Sans SC 后正常；M0 再用真实公文复核，并看宋体 / 仿宋类文字用黑体顶替是否可接受 | 引擎已支持注册回退字体（`localEngine({ fallbackFonts })`），不再有切路线的风险；不可接受时加一款开源宋体（Noto Serif SC，OFL）作为衬线字体的回退 |
 
 ## 11. 后续期次备忘
 
