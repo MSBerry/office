@@ -20,13 +20,17 @@ GOV_LINES = [
     "联系电话：010-12345678 ABC 123",
 ]
 
-# 第 4 项要在加密结果里找这些标记，所以它们必须真的写进了标题、作者、批注、书签和正文。
+# 第 4 项要在加密结果里找这些标记，所以它们必须真的写进了标题、作者、批注、书签、正文和 Catalog。
+# catalog 这一条单独存在的理由：cantoo/pdf-lib 会把前五类对象塞进对象流（随文档一起加密），
+# 但 Catalog、Page 这些对象留在对象流外面，字符串不进对象流就不会被加密——前五个标记全在对象流
+# 里时测不出这个漏洞，catalog 标记专门盯 Catalog 自己的 /Lang 字符串有没有被漏成明文。
 MARKERS = {
     "title": "KAIJUAN-SECRET-TITLE",
     "author": "KAIJUAN-SECRET-AUTHOR",
     "note": "KAIJUAN-SECRET-NOTE",
     "bookmark": "KAIJUAN-SECRET-BOOKMARK",
     "body": "KAIJUAN-SECRET-BODY",
+    "catalog": "KAIJUAN-SECRET-LANG",
 }
 USER_PASSWORD = "user123"
 OWNER_PASSWORD = "owner456"
@@ -65,6 +69,7 @@ def gen_markers_base() -> bytes:
     page.add_text_annot((72, 260), MARKERS["note"]).update()
     doc.set_metadata({"title": MARKERS["title"], "author": MARKERS["author"]})
     doc.set_toc([[1, MARKERS["bookmark"], 1]])
+    doc.xref_set_key(doc.pdf_catalog(), "Lang", f"({MARKERS['catalog']})")
     doc.subset_fonts()
     data = doc.tobytes(garbage=3, deflate=True)
     (paths.GENERATED / "leak-markers.pdf").write_bytes(data)
