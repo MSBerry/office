@@ -7,7 +7,7 @@
   enc       <pdf> <密码>                 加密方式、要不要密码、密码对不对、页数、批注内容、是否被 MuPDF 修复过
   fonts     <pdf>                        每个字体对象的名字和是否嵌入
   sig       <pdf>                        每个签名是否完整、覆盖范围、DocMDP 是否通过、差异分析细节
-  incr      <original.pdf> <updated.pdf> 增量更新追加段里有哪些对象、每个对象改了哪些键
+  incr      <original.pdf> <updated.pdf> 逐个 xref 比较新旧两份文档，哪些对象新增/被删/改了哪些键
   incrcheck <original.pdf> <updated.pdf> 增量更新里有没有「按规则不该出现」的改动，逐条给原因
   survive   <pdf> <密码> <标记>...        标记解密后在正文里是否还找得到（不是只看 leak 有没有漏）
 """
@@ -146,66 +146,95 @@ def _xref_type_subtype(doc: "fitz.Document", xref: int) -> dict:
     return {"type": name_or_none("Type"), "subtype": name_or_none("Subtype")}
 
 
-def _xref_exists(doc: "fitz.Document", xref: int) -> bool:
-    if xref >= doc.xref_length():
-        return False
-    try:
-        doc.xref_object(xref)
-        return True
-    except _BAD_XREF:
-        return False
+def _resolve_array_text(doc: "fitz.Document", kind: str, value: str) -> str | None:
+    """把 xref_get_key 的 (kind, value) 解成数组的字面文本：kind 可能是 "array"（内联数组，
+    value 本身就是 "[15 0 R 17 0 R]"）或 "xref"（间接引用，value 是 "21 0 R"，数组内容要
+    再绕到 21 号对象的 xref_object 上才能拿到）。两种都不是就说明这个键根本不是数组，返回 None。"""
+    if kind == "array":
+        return value
+    if kind == "xref":
+        target = int(value.split()[0])
+        try:
+            return doc.xref_object(target, compressed=True)
+        except _BAD_XREF:
+            return None
+    return None
 
 
 def _refs_in_array(doc: "fitz.Document", xref: int, key: str) -> set[int]:
     kind, value = doc.xref_get_key(xref, key)
-    return set(int(n) for n in re.findall(r"(\d+) 0 R", value)) if kind == "array" else set()
+    text = _resolve_array_text(doc, kind, value)
+    return set(int(n) for n in re.findall(r"(\d+) 0 R", text)) if text is not None else set()
+
+
+def _annots_array_xref(doc: "fitz.Document", page_xref: int) -> int | None:
+    """Page 的 /Annots 如果是间接引用（而不是内联数组），返回那个数组对象自己的 xref；
+    内联数组、没有 /Annots 都返回 None——真实世界的 pdfjs/irs 测试样本把 /Annots 存成独立
+    对象（修改时整条数组连带被重写），PyMuPDF 自己存的样本大多是内联数组，两种都要能分辨。"""
+    kind, value = doc.xref_get_key(page_xref, "Annots")
+    return int(value.split()[0]) if kind == "xref" else None
 
 
 def cmd_incr(original_path: str, updated_path: str) -> dict:
-    """列出增量更新追加段里的每个对象，以及它相对原文件改了什么。
+    """列出新旧两份文档里每一个不同的对象（新增、被删、或内容变了），以及改写对象相对原文件
+    改了哪些键。
 
-    ⚠️ 这里比的是对象的原始值（xref_get_key / xref_stream_raw），不解密：加密文件里的字符串本身
-    会带各自的 IV，同一段文本在原文件和新文件里加密出来的密文天然不同，于是每个被改写的旧对象只要
-    带字符串就会显得"整个都变了"，changedKeys 对加密文件没有区分度。这个子命令只在未加密文件上用。
+    ⚠️ 不按追加段字节扫描：对象流（/Type /ObjStm）成员对象从来不会以字面的 "N G obj" 形式出现
+    在追加段字节里（它们被打包压缩进容器流），按字节正则找只能看见容器本身，看不见成员被改了什么
+    ——2026-12-07 用 signed-objstm-tamper.pdf 实测验证：cantoo 用 useObjectStreams 增量保存重写
+    一条已有批注时，批注的新内容整个被塞进一个新 ObjStm，旧的按字节扫描法对这份文件完全失明。
+    改成逐个 xref 比较：fitz 的 xref_object/xref_get_key 本身就会透明展开对象流成员，所以把
+    每个 xref（不管它原来是顶层对象还是某个 ObjStm 的成员）在两份文档里分别取值比较，天然就能
+    看见对象流内部的改动，不需要自己解流。容器对象（ObjStm、XRef 本身）跳过——不是业务对象，
+    它们的成员已经被当成独立 xref 逐个比过了。
+
+    这里比的是对象的原始值，不解密：加密文件里的字符串本身会带各自的 IV，同一段文本在原文件
+    和新文件里加密出来的密文天然不同，于是每个被改写的旧对象只要带字符串就会显得"整个都变了"，
+    changedKeys 对加密文件没有区分度。这个子命令只在未加密文件上用。
     """
     with open(original_path, "rb") as f:
         original = f.read()
     with open(updated_path, "rb") as f:
         updated = f.read()
     prefix_unchanged = updated.startswith(original)
-    appended = updated[len(original):] if prefix_unchanged else updated
 
     orig_doc = fitz.open(original_path)
     upd_doc = fitz.open(updated_path)
+
+    def snapshot(doc: "fitz.Document", xref: int):
+        if xref >= doc.xref_length():
+            return None
+        try:
+            obj = doc.xref_object(xref, compressed=True)
+            raw = doc.xref_stream_raw(xref) if doc.xref_is_stream(xref) else None
+            return obj, raw
+        except _BAD_XREF:
+            return None   # 自由号 / 越界号，不是一个真对象
+
     objects = []
-    # 只认追加段里顶层的 "N G obj"：对象流内部的成员对象不会以这种形式出现在字节里，
-    # 遍历全部 xref 反而会在对象流成员上触发 "corrupt object stream" 报错（已实测）。
-    for m in re.finditer(rb"(\d+)\s+(\d+)\s+obj\b", appended):
-        xref = int(m.group(1))
-        header = appended[m.start():m.start() + 200]
-        if re.search(rb"/Type\s*/ObjStm\b", header):
-            # 对象流不展开：真要看里面装的是什么，得先解流再按对象流语法切，超出这个子命令的范围。
-            objects.append({"xref": xref, "type": "ObjStm", "subtype": None, "isNew": None})
+    for xref in range(1, max(orig_doc.xref_length(), upd_doc.xref_length())):
+        old, new = snapshot(orig_doc, xref), snapshot(upd_doc, xref)
+        if old == new:
+            continue   # 没变的对象（绝大多数）：两边字面值相同就不算改动，不管格式化空白
+        if new is None:
+            objects.append({"xref": xref, "type": None, "subtype": None, "isNew": False, "deleted": True})
             continue
-        if re.search(rb"/Type\s*/XRef\b", header):
-            continue   # 增量保存必然会追加一个新的交叉引用流，不是业务对象，不参与审查
-        if not _xref_exists(upd_doc, xref):
-            continue   # 坏 xref（比如追加段里只是正文里出现的数字，凑巧长得像 "N G obj"）
         info = _xref_type_subtype(upd_doc, xref)
-        is_new = not _xref_exists(orig_doc, xref)
+        if info["type"] in ("ObjStm", "XRef"):
+            continue   # 容器本身不审：成员对象已经各自以自己的 xref 被比过一遍
+        is_new = old is None
         entry = {"xref": xref, **info, "isNew": is_new}
         if not is_new:
             orig_keys = set(orig_doc.xref_get_keys(xref))
             upd_keys = set(upd_doc.xref_get_keys(xref))
             changed = []
             for key in sorted(orig_keys | upd_keys):
-                old = orig_doc.xref_get_key(xref, key) if key in orig_keys else None
-                new = upd_doc.xref_get_key(xref, key) if key in upd_keys else None
-                if old != new:
+                old_v = orig_doc.xref_get_key(xref, key) if key in orig_keys else None
+                new_v = upd_doc.xref_get_key(xref, key) if key in upd_keys else None
+                if old_v != new_v:
                     changed.append(key)
             entry["changedKeys"] = changed
-            if orig_doc.xref_is_stream(xref) or upd_doc.xref_is_stream(xref):
-                entry["streamChanged"] = orig_doc.xref_stream_raw(xref) != upd_doc.xref_stream_raw(xref)
+            entry["streamChanged"] = old[1] != new[1]
             if info["type"] == "Page":
                 entry["annotsRemoved"] = sorted(
                     _refs_in_array(orig_doc, xref, "Annots") - _refs_in_array(upd_doc, xref, "Annots"))
@@ -225,7 +254,11 @@ _REWRITE_ALLOWED_KEYS = {
     "Page": {"Annots"},
     "Catalog": {"AcroForm", "Version"},
 }
-_ACROFORM_ALLOWED_KEYS = {"DR", "DA", "NeedAppearances"}
+# **别加回 NeedAppearances**：置这个位会让阅读器在渲染时拿 /V 当场重算外观流、不再信任已存的
+# 外观流——这正是"影子攻击"的常见杠杆之一（外观流签的时候是 A，NeedAppearances 一开、/V 改成 B，
+# 阅读器显示的就是 B）。2026-12-07 用 EmbedPDF 3 份真实增量存档实测过，没有一份会主动置这个位，
+# 放行它找不到实际用途，只会白白开一个口子。
+_ACROFORM_ALLOWED_KEYS = {"DR", "DA"}
 _INFO_ALLOWED_KEYS = {"ModDate", "Producer"}
 
 
@@ -233,23 +266,32 @@ def cmd_incrcheck(original_path: str, updated_path: str) -> dict:
     """审查增量更新追加段是不是「只做了预期内的事」，而不是逐项罗列改了什么（那是 cmd_incr 的活）。
 
     判断依据完全来自 cmd_incr 的输出，规则见模块级常量 _NEW_FORBIDDEN_TYPES / _REWRITE_ALLOWED_KEYS：
-    新对象只要不是 Page/Pages/Catalog/Sig/ObjStm 就放行；旧对象被改写时按角色（Page、AcroForm、
-    Catalog、Info）限定允许变的键，流内容变了（streamChanged）或 Page 的 /Annots 少了条目
-    （annotsRemoved）一律算意外；没对上任何角色的旧对象只要被改写就算意外（含内容流、既有批注、
-    外观流、签名域本身）。
+    新对象只要不是 Page/Pages/Catalog/Sig/ObjStm 就放行；被删掉的对象（在原文件里有、增量更新后
+    变成自由号或越界）一律算意外——合规的增量更新只会追加和重写，不会把已有对象废掉。旧对象被
+    改写时按角色（Page、AcroForm、Catalog、Info）限定允许变的键，流内容变了（streamChanged）
+    一律算意外；/Annots 存成独立对象（间接引用）时按"只许追加"规则单独判——旧引用集合必须是新
+    引用集合的子集，哪怕整条数组因此被整个重写（真实世界 pdfjs/irs 的表单 PDF 都这么存 /Annots，
+    加一条批注会连带重写整个数组对象，不能把"数组内容变了"直接当成意外）；没对上任何角色、也不是
+    这种 /Annots 数组的旧对象只要被改写就算意外（含内容流、既有批注、外观流、签名域本身）。
     """
     incr = cmd_incr(original_path, updated_path)
+    orig_doc = fitz.open(original_path)
     upd_doc = fitz.open(updated_path)
     acroform_xref = (lambda kind, value: int(value.split()[0]) if kind == "xref" else None)(
         *upd_doc.xref_get_key(upd_doc.pdf_catalog(), "AcroForm"))
     info_xref = (lambda kind, value: int(value.split()[0]) if kind == "xref" else None)(
         *upd_doc.xref_get_key(-1, "Info"))
-    upd_doc.close()
+    # 收集"被哪个 Page 的间接 /Annots 引用指着"的数组 xref 集合：改写这类对象时要走追加专用规则，
+    # 不能套 _REWRITE_ALLOWED_KEYS——它们本身没有 /Type，匹配不到任何角色。
+    annots_array_xrefs = {
+        x for page in upd_doc if (x := _annots_array_xref(upd_doc, page.xref)) is not None
+    }
 
     unexpected = []
     for o in incr["objects"]:
-        if o["type"] in ("XRef", "ObjStm") and o["isNew"] is None:
-            continue   # ObjStm 本身已经在 cmd_incr 里被跳过展开，这里只是双重保险，不单独判断
+        if o.get("deleted"):
+            unexpected.append(f"deleted {o['xref']}: 增量更新不该让已有对象变成自由号/越界")
+            continue
         if o["isNew"]:
             if o["type"] in _NEW_FORBIDDEN_TYPES:
                 unexpected.append(f"new {o['type'] or 'object'} {o['xref']}: 增量更新里不该出现新的 {o['type']}")
@@ -257,6 +299,13 @@ def cmd_incrcheck(original_path: str, updated_path: str) -> dict:
 
         if o.get("streamChanged"):
             unexpected.append(f"rewritten {o['type'] or 'object'} {o['xref']}: 流内容变了")
+            continue
+
+        if o["xref"] in annots_array_xrefs:
+            old_refs = set(int(n) for n in re.findall(r"(\d+) 0 R", orig_doc.xref_object(o["xref"], compressed=True)))
+            new_refs = set(int(n) for n in re.findall(r"(\d+) 0 R", upd_doc.xref_object(o["xref"], compressed=True)))
+            if not old_refs <= new_refs:
+                unexpected.append(f"rewritten Annots array {o['xref']}: removed={sorted(old_refs - new_refs)}")
             continue
 
         if o["xref"] == acroform_xref:
@@ -278,6 +327,8 @@ def cmd_incrcheck(original_path: str, updated_path: str) -> dict:
         elif o.get("annotsRemoved"):
             unexpected.append(f"rewritten {role} {o['xref']}: annotsRemoved={o['annotsRemoved']}")
 
+    orig_doc.close()
+    upd_doc.close()
     return {"prefixUnchanged": incr["prefixUnchanged"], "unexpected": unexpected}
 
 
