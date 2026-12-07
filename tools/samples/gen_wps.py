@@ -36,8 +36,11 @@ def contract_paragraphs() -> list[str]:
 
 def export_writer(paragraphs: list[str], out: pathlib.Path, table: list[list[str]] | None = None,
                   pictures: tuple[pathlib.Path, ...] = ()) -> None:
+    # ⚠️ 别换成 Dispatch：Dispatch 可能挂到用户正开着的 WPS 上，下面的 Quit 会把用户的文档一起关掉；
+    # DispatchEx 保证另起一个实例。
     app = win32com.client.DispatchEx("KWPS.Application")
     app.Visible = False
+    app.DisplayAlerts = 0  # wdAlertsNone：出错 finally 走 Quit(0) 时不弹「是否保存」卡死
     try:
         doc = app.Documents.Add()
         doc.Range().Text = "\r".join(paragraphs)
@@ -59,12 +62,13 @@ def export_writer(paragraphs: list[str], out: pathlib.Path, table: list[list[str
         doc.ExportAsFixedFormat(str(out), WD_EXPORT_PDF)
         doc.Close(0)
     finally:
-        app.Quit()
+        app.Quit(0)  # wdDoNotSaveChanges：导出中途出错时文档是脏的，Quit() 会卡在存盘提示上
 
 
 def export_sheet(out: pathlib.Path) -> None:
     app = win32com.client.DispatchEx("KET.Application")
     app.Visible = False
+    app.DisplayAlerts = False  # 出错 finally 走 Quit() 时不弹「是否保存」卡死
     try:
         wb = app.Workbooks.Add()
         ws = wb.Worksheets.Item(1)
@@ -85,6 +89,7 @@ def export_sheet(out: pathlib.Path) -> None:
 
 def export_slides(out: pathlib.Path) -> None:
     app = win32com.client.DispatchEx("KWPP.Application")
+    app.DisplayAlerts = 1  # ppAlertsNone：出错 finally 走 Quit() 时不弹「是否保存」卡死
     try:
         pres = app.Presentations.Add(False)
         for i, (title, body) in enumerate(SLIDES, start=1):
@@ -94,7 +99,7 @@ def export_slides(out: pathlib.Path) -> None:
         pres.SaveAs(str(out), PP_SAVE_AS_PDF)
         pres.Close()
     finally:
-        # ⚠️ 别直接 app.Quit()：关掉唯一一份演示文稿后 wpp.exe 自己退了进程，
+        # ⚠️ 别直接 app.Quit()：关掉唯一一份演示文稿后 wpp.exe 自己退了进程（12.1.0.29690 实测），
         # 这个动态 dispatch 代理再找 Quit 这个属性会报 AttributeError，不是真的调用失败。
         try:
             app.Quit()
