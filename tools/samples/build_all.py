@@ -4,6 +4,7 @@
 gen_wps 的图文稿复用 gen_generated 的造图函数。
 """
 import json
+import shutil
 import subprocess
 import sys
 
@@ -12,8 +13,17 @@ import paths
 STEPS = ["gen_generated.py", "gen_signed.py", "gen_wps.py", "fetch_public.py"]
 SOURCES = [("generated", "脚本生成"), ("wps", "WPS 导出"), ("public", "公开下载"), ("scans", "合成扫描件")]
 
+# generated/wps/scans 每次全删重生成，不然某个生成器不再产出某个文件时，
+# 旧文件会一直躺在目录里被当成「当前样本」写进 INDEX.json。
+# public 不删：它是 SHA 校验过的下载缓存，fetch_public 自己会验完整性，
+# 每次重建都重下 15 个文件没有意义。
+DIRS_TO_WIPE = [paths.GENERATED, paths.WPS, paths.SCANS]
+
 
 def main() -> int:
+    for d in DIRS_TO_WIPE:
+        assert paths.ROOT in d.parents, f"{d} 不在 {paths.ROOT} 之下，拒绝删除"
+        shutil.rmtree(d, ignore_errors=True)
     paths.ensure_dirs()
     here = paths.REPO / "tools" / "samples"
     for step in STEPS:
