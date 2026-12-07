@@ -21,9 +21,12 @@ GOV_LINES = [
 ]
 
 # 第 4 项要在加密结果里找这些标记，所以它们必须真的写进了标题、作者、批注、书签、正文和 Catalog。
-# catalog 这一条单独存在的理由：cantoo/pdf-lib 会把前五类对象塞进对象流（随文档一起加密），
-# 但 Catalog、Page 这些对象留在对象流外面，字符串不进对象流就不会被加密——前五个标记全在对象流
-# 里时测不出这个漏洞，catalog 标记专门盯 Catalog 自己的 /Lang 字符串有没有被漏成明文。
+# catalog 这一条单独存在的理由：本函数用 PyMuPDF 直接生成，不像 cantoo/pdf-lib 那样把对象塞进
+# 对象流——title/author 在 trailer /Info 对象里，note 在批注对象里，bookmark 在 outline 里，body
+# 在页面内容流里（2026-12-07 实测 leak-markers.pdf：body 是 content stream 里 Tj 的十六进制操作数，
+# 作为流内容随页面一起加密），这些都是普通对象/流，不是对象流成员。Catalog、Page 本身不会被当成
+# 字符串加密，字符串不在任何加密对象里就测不出漏洞，catalog 标记专门盯 Catalog 自己的 /Lang
+# 字符串有没有被漏成明文。
 MARKERS = {
     "title": "KAIJUAN-SECRET-TITLE",
     "author": "KAIJUAN-SECRET-AUTHOR",
