@@ -1,0 +1,11 @@
+# 只用于生成样本和独立核对，不进安装包。PyMuPDF 是 AGPL，正因为不分发才可以用。
+PyMuPDF==1.24.9
+pypdf==6.10.2
+cryptography==51.0.1
+pyhanko==0.38.2
+pywin32==312
+Pillow==12.3.0
+numpy==2.5.4
+fonttools==4.62.1
+pytest==9.2.0
+scipy==1.17.1

@@ -1,0 +1,33 @@
+{
+  "name": "kaijuan-office",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=24.14" },
+  "scripts": {
+    "test": "vitest run",
+    "test:py": "python -m pytest",
+    "samples": "python tools/samples/build_all.py",
+    "m0:render": "node spike/m0/render_embedpdf.ts && python spike/m0/compare_render.py",
+    "m0:bigfile": "node spike/m0/bigfile.ts && python spike/m0/bigfile_mupdf.py",
+    "m0:font": "node spike/m0/font_embed.ts",
+    "m0:encrypt": "node spike/m0/encrypt_leak.ts",
+    "m0:password": "node spike/m0/password_save.ts",
+    "m0:child": "node spike/m0/child_check.ts",
+    "m0:ocr": "node spike/m0/ocr_bench.ts",
+    "m0:compress": "node spike/m0/compress_bench.ts",
+    "m0:nonembedded": "node spike/m0/nonembedded_check.ts"
+  },
+  "dependencies": {
+    "@cantoo/pdf-lib": "2.11.1",
+    "@embedpdf/engine": "3.6.0",
+    "@embedpdf/fonts-sc": "1.0.0",
+    "onnxruntime-node": "1.31.1",
+    "ppu-paddle-ocr": "6.9.0",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}
