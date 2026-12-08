@@ -10,6 +10,7 @@ import type { Logger } from './logger.ts';
 import { FILE_SCHEME } from './protocol.ts';
 import { addRecent, removeRecent } from './recent.ts';
 import * as store from './store.ts';
+import { checkForUpdates, quitAndInstall, updaterUsable } from './updater.ts';
 
 export interface IpcDeps {
   files: AuthorizedFiles;
@@ -87,6 +88,15 @@ export function registerIpc(deps: IpcDeps): void {
     log.info(`派任务 ${req.kind}`);
     return runJob(req);
   });
+
+  ipcMain.handle(CH.updaterCheck, async (): Promise<void> => {
+    if (!updaterUsable()) {
+      log.info('开发模式下跳过检查更新（要演练请设 KAIJUAN_FORCE_UPDATER=1）');
+      return;
+    }
+    await checkForUpdates(log);
+  });
+  ipcMain.on(CH.updaterInstall, () => quitAndInstall());
 }
 
 export function rendererDir(): string {

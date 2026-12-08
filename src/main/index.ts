@@ -8,6 +8,7 @@ import { runJob } from './jobs.ts';
 import { createLogger } from './logger.ts';
 import { RENDERER_ORIGIN, handleSchemes, registerSchemes } from './protocol.ts';
 import { noteOpened, registerIpc, rendererDir } from './ipc.ts';
+import { checkForUpdates, currentStatus, initUpdater, updaterUsable } from './updater.ts';
 import { createWindow } from './window.ts';
 
 // ⚠️ 必须在 app ready 之前，且只能调一次。
@@ -55,7 +56,24 @@ if (!app.requestSingleInstanceLock()) {
     handleSchemes(rendererDir(), files, devOrigin === undefined ? [RENDERER_ORIGIN] : [RENDERER_ORIGIN, devOrigin]);
 
     registerIpc({ files, log, logDir, window: () => win });
+    initUpdater(
+      (status) => {
+        if (win !== undefined && !win.isDestroyed()) win.webContents.send(CH.updaterStatus, status);
+      },
+      log,
+    );
     win = createWindow(log);
+
+    // 窗口加载完先把当前状态补推一次：窗口没加载好之前推的那几条会丢，
+    // 而「上次检查更新失败」正是要在重载之后还看得见。
+    win.webContents.on('did-finish-load', () => {
+      win?.webContents.send(CH.updaterStatus, currentStatus());
+    });
+
+    // 启动后静默查一次。失败只记日志，不弹窗（设计 §8）。
+    if (updaterUsable() && process.env.KAIJUAN_E2E !== '1') {
+      void checkForUpdates(log);
+    }
 
     // 第一次启动时双击带进来的文件
     const first = pdfPathFromArgv(process.argv);
