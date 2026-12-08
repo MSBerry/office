@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "build:app": "npm run typecheck && electron-vite build",
     "m1:child": "npm run build:app && electron . --smoke-job",
+    "licenses": "node tools/licenses/check.ts",
     "test": "vitest run",
     "test:py": "python -m pytest",
     "samples": "python tools/samples/build_all.py",

@@ -1,0 +1,14 @@
+{
+  "@img/sharp-win32-x64@0.35.6": {
+    "license": "Apache-2.0 AND LGPL-3.0-or-later",
+    "reason": "sharp 的 Windows 原生二进制，内含 libvips 及其 LGPL-3.0+ 依赖。以 .node + DLL 动态链接分发，用户可自行替换，符合 LGPL 的要求。义务：THIRD_PARTY_NOTICES 必须列出 LGPL-3.0 全文与 libvips 源码获取途径（见 tools/licenses/supplement.md）。仅 M4 压缩功能使用。",
+    "confirmedBy": "nick",
+    "date": "2026-12-08"
+  },
+  "@img/sharp-wasm32@0.35.6": {
+    "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
+    "reason": "同上，sharp 的 wasm 回退构建。本项目只打 win32-x64，这一份实际不进安装包，但在依赖树里，一并确认。",
+    "confirmedBy": "nick",
+    "date": "2026-12-08"
+  }
+}
