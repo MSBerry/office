@@ -18,6 +18,7 @@
     "licenses": "node tools/licenses/check.ts",
     "notices": "node tools/licenses/notices.ts",
     "test": "vitest run",
+    "test:e2e": "npm run build:app && playwright test",
     "test:py": "python -m pytest",
     "samples": "python tools/samples/build_all.py",
     "m0:render": "node spike/m0/render_embedpdf.ts && python spike/m0/compare_render.py",
