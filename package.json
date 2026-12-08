@@ -4,12 +4,14 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
+  "main": "./out/main/index.cjs",
   "engines": {
     "node": ">=24.14"
   },
   "scripts": {
     "dev": "electron-vite dev",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "build:app": "npm run typecheck && electron-vite build",
     "test": "vitest run",
     "test:py": "python -m pytest",
     "samples": "python tools/samples/build_all.py",
