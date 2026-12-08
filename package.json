@@ -14,6 +14,7 @@
     "build:app": "npm run typecheck && electron-vite build",
     "m1:child": "npm run build:app && electron . --smoke-job",
     "licenses": "node tools/licenses/check.ts",
+    "notices": "node tools/licenses/notices.ts",
     "test": "vitest run",
     "test:py": "python -m pytest",
     "samples": "python tools/samples/build_all.py",
