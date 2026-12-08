@@ -26,8 +26,8 @@ export const CSP = [
  */
 export function registerSchemes(): void {
   protocol.registerSchemesAsPrivileged([
-    { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
-    { scheme: FILE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+    { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
+    { scheme: FILE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
   ]);
 }
 
@@ -78,6 +78,12 @@ export function handleSchemes(
     const token = resolveFileToken(request.url);
     const path = token === undefined ? undefined : files.pathFor(token);
     if (path === undefined) return new Response('not found', { status: 404 });
-    return net.fetch(pathToFileURL(path).toString());
+    const upstream = await net.fetch(pathToFileURL(path).toString());
+    const headers = new Headers(upstream.headers);
+    if (origin !== undefined && origin !== null) {
+      headers.set('Access-Control-Allow-Origin', origin);
+      headers.set('Vary', 'Origin');
+    }
+    return new Response(upstream.body, { status: upstream.status, headers });
   });
 }
