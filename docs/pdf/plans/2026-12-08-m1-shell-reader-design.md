@@ -107,8 +107,17 @@ EmbedPDF 3.x 仍然年轻：**锁死 3.6.0，升级前先把 M0 的 9 项重跑�
 安全边界收在授权上：**只有走过 `file:authorize` 的路径才进白名单**，换回一个 token。
 渲染进程即使被恶意 PDF 攻破，也拿不到白名单外的文件——比开一个「读任意路径」的 IPC 通道安全得多。
 
-白名单规则（有单测，见 §8）：未授权路径拒绝；token 用过即失效；路径里含 `..` 穿越拒绝；
-授权时解析成绝对真实路径（解符号链接）后再入表。
+白名单规则（有单测，见 §8）：
+
+- token 是 32 字节随机 hex，**有效期到显式 `revoke`（文档关闭）或进程退出，不是一次性**。
+  ⚠️ 早先写的「token 用过即失效」是错的：渲染进程对同一文件会多次取字节（分块渲染、范围请求、
+  重新打开），一次性 token 会让文件读到一半就失效。
+- 同一路径重复授权复用同一 token，避免表随打开次数无限变长。
+- 授权时先解析成绝对真实路径（解符号链接）再入表。
+- **token 放在 host 位**（`kaijuan-file://<token>`），URL 的路径段一概不认——这样整类路径穿越
+  问题根本不存在。穿越检查只对 `app://` 有意义（它真的按路径取文件）。
+- handler 里用 `request.initiatorOrigin` 判来源，只放行渲染进程自己的 origin。
+  Electron 文档明确说这个字段不受页面控制，`referrer` 受，所以授权判断必须用前者。
 
 渲染进程的 CSP 必须含 **`wasm-unsafe-eval`**，否则 PDFium wasm 编译不过。这条容易漏，M1a 就配好。
 
@@ -168,9 +177,11 @@ src/
   preload/   index.ts  contextBridge 白名单
   shared/    ipc.ts 通道名与请求/响应类型 ｜ jobs.ts 任务协议类型
   renderer/
-    shell/     App / TitleBar / TabBar / Ribbon / StatusBar / HomePage / store.ts
-    modules/pdf/  PdfModule.tsx（<Viewer> 装配）｜ plugins.ts（插件注册表）
-                  panels/{Thumbnails,Outline}.tsx ｜ commands/*.ts ｜ print.ts
+    index.html          渲染入口必须在这里：electron-vite 的默认约定
+    src/main.tsx        挂载 React、套 ErrorBoundary、接住未捕获异常
+    src/shell/          App / TitleBar / TabBar / Ribbon / StatusBar / HomePage / ErrorBoundary / store.ts
+    src/modules/pdf/    PdfModule.tsx（<Viewer> 装配）｜ plugins.ts（插件注册表）
+                        panels/{Thumbnails,Outline}.tsx ｜ commands/*.ts ｜ print.ts
   jobs/      index.ts 任务进程入口（M1a：冒烟 + EmbedPDF 渲染一页）
 ```
 
@@ -232,7 +243,8 @@ M1 新增的 npm 脚本（M0 的 `samples` / `test:py` / `m0:*` 保留不动）�
 | `npm run test:e2e` | Playwright + Electron 冒烟 |
 | `npm run licenses` | 许可证闸门，单独可跑；同时作为打包前置 |
 | `npm run notices` | 生成 `THIRD_PARTY_NOTICES` |
-| `npm run build` | 只打包，出 NSIS 安装包到 `release/`，**不发布** |
+| `npm run build:app` | 只跑 typecheck + electron-vite，产物到 `out/`，不出安装包 |
+| `npm run build` | 过闸门、生成 notices、构建，出 NSIS 安装包到 `release/`，**不发布** |
 | `npm run release` | 打包并发布到 GitHub Releases（需 `GH_TOKEN`） |
 | `npm run m1:child` | 真实 `utilityProcess` 里跑 EmbedPDF wasm 渲染一页 |
 
@@ -280,7 +292,9 @@ Noto Sans SC 的 OFL；M5 再加 PaddleOCR 模型）。「关于」页展示。
 | 测什么 | 钉住的反例 |
 |---|---|
 | 许可证闸门 | 含 GPL 的假依赖树 → 失败；全宽松 → 通过；license 缺失 → 失败（不能当通过） |
-| `kaijuan-file://` 白名单 | 未授权路径 → 拒；token 用过 → 拒；路径含 `..` → 拒；授权后 → 通 |
+| `kaijuan-file://` 白名单 | 未授权 token → 拒；`revoke` 后 → 拒；同一路径两次授权 → 同一 token；来源 origin 不对 → 拒 |
+| `app://` 取资源 | `app://kaijuan/../../secret` 一类穿越 → 403；正常路径 → 200 并带上含 `wasm-unsafe-eval` 的 CSP 头 |
+| 许可证分类 | `GPL-3.0` → 拒；`Apache-2.0 AND LGPL-3.0-or-later AND MIT`（sharp 实样）→ 要人确认；`(MIT OR CC0-1.0)` → 过；缺失 → 要人确认 |
 | 最近文件 | 去重、失效标记、上限截断 |
 | 窗口几何记忆 | 保存的坐标落在已拔掉的副屏上 → 回落主屏居中，不能把窗口开到屏幕外 |
 
