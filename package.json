@@ -12,6 +12,8 @@
     "dev": "electron-vite dev",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "build:app": "npm run typecheck && electron-vite build",
+    "build": "npm run licenses && npm run notices && npm run build:app && electron-builder --win --publish never",
+    "release": "npm run licenses && npm run notices && npm run build:app && electron-builder --win --publish always",
     "m1:child": "npm run build:app && electron . --smoke-job",
     "licenses": "node tools/licenses/check.ts",
     "notices": "node tools/licenses/notices.ts",

@@ -1,4 +1,4 @@
-import { utilityProcess } from 'electron';
+import { app, utilityProcess } from 'electron';
 import { join } from 'node:path';
 import type { JobRequest, JobResult } from '../shared/jobs.ts';
 
@@ -10,10 +10,14 @@ const DEFAULT_TIMEOUT_MS = 120_000;
  */
 export function runJob(request: JobRequest, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<JobResult> {
   return new Promise((resolve) => {
-    // jobs.cjs 和 index.cjs 是同一次构建的两个产物，都在 out/main 下
+    // jobs.cjs 和 index.cjs 是同一次构建的两个产物，都在 out/main 下；
+    // 打包后字体由 extraResources 放到 resources/fonts/，显式传 KAIJUAN_FONT_DIR 给任务进程。
+    const env: NodeJS.ProcessEnv = app.isPackaged
+      ? { ...process.env, KAIJUAN_FONT_DIR: join(process.resourcesPath, 'fonts') }
+      : process.env;
     const child = utilityProcess.fork(join(__dirname, 'jobs.cjs'), [], {
       serviceName: `kaijuan-${request.kind}`,
-      env: process.env,
+      env,
     });
     let settled = false;
     const finish = (result: JobResult): void => {
