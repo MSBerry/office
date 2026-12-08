@@ -1,0 +1,41 @@
+// 双击 .pdf 时 Windows 把路径塞在命令行里。开发模式下 argv 里还夹着脚本路径和各种开关，
+// 挑错了就会去打开一个不存在的「文件」。
+import { describe, expect, it } from 'vitest';
+import { pdfPathFromArgv } from './argv.ts';
+
+describe('从命令行挑出要打开的 PDF', () => {
+  // 钉住打包后的形态：argv[0] 是 exe，argv[1] 就是文件
+  it('打包后双击文件', () => {
+    expect(pdfPathFromArgv(['C:\\App\\kaijuan-office.exe', 'C:\\a\\合同.pdf'])).toBe('C:\\a\\合同.pdf');
+  });
+
+  // 钉住开发模式：argv[1] 是 out/main/index.cjs，不能当成要打开的文件
+  it('开发模式下跳过脚本路径', () => {
+    expect(pdfPathFromArgv(['electron.exe', 'out/main/index.cjs', 'C:\\a\\b.pdf'])).toBe('C:\\a\\b.pdf');
+  });
+
+  // 钉住开关不会被当成文件
+  it('只有开关时返回 undefined', () => {
+    expect(pdfPathFromArgv(['electron.exe', '--smoke-job', '--no-sandbox'])).toBeUndefined();
+  });
+
+  // 钉住大小写：Windows 上 .PDF 和 .pdf 是同一回事
+  it('扩展名大小写都认', () => {
+    expect(pdfPathFromArgv(['app.exe', 'D:\\x\\Y.PDF'])).toBe('D:\\x\\Y.PDF');
+  });
+
+  // 钉住非 PDF 不认：别把拖进来的 docx 当 PDF 打开
+  it('非 PDF 不认', () => {
+    expect(pdfPathFromArgv(['app.exe', 'D:\\x\\y.docx'])).toBeUndefined();
+  });
+
+  // 钉住只认第一个：一次双击只打开一个文件
+  it('多个 PDF 只取第一个', () => {
+    expect(pdfPathFromArgv(['app.exe', 'a.pdf', 'b.pdf'])).toBe('a.pdf');
+  });
+
+  // 钉住空参数不炸
+  it('只有 exe 时返回 undefined', () => {
+    expect(pdfPathFromArgv(['app.exe'])).toBeUndefined();
+  });
+});
