@@ -4,7 +4,9 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=24.14" },
+  "engines": {
+    "node": ">=24.14"
+  },
   "scripts": {
     "test": "vitest run",
     "test:py": "python -m pytest",
@@ -23,11 +25,29 @@
     "@cantoo/pdf-lib": "2.11.1",
     "@embedpdf/engine": "3.6.0",
     "@embedpdf/fonts-sc": "1.0.0",
+    "electron-updater": "6.8.11",
     "onnxruntime-node": "1.31.1",
     "ppu-paddle-ocr": "6.9.0",
-    "sharp": "0.35.6"
+    "sharp": "0.35.6",
+    "zustand": "5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@swc/core": "1.16.30",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "24.10.1",
+    "@types/react": "19.3.1",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "radix-ui": "1.8.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
     "vitest": "5.1.2"
   }
 }
