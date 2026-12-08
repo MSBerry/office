@@ -345,9 +345,9 @@ frameless 窗口的双击最大化、贴靠、Win11 Snap Layouts、高对比度�
 
 | 风险 | 现在怎么办 |
 |---|---|
-| **TypeScript 7.0.2 是 Go 重写的原生版**，还很新 | 钉死版本。`typecheck` 一出诡异问题就退回 6.x 最后一版，并在提交信息里写明原因 |
-| **asar 内 wasm / Worker 能否加载未测** | M1a 打包后必须实测；不行就 `asarUnpack` 那几个文件 |
-| frameless 下贴靠、双击最大化、Snap Layouts、高对比度 | 进 M1a 手测清单；必要时改用 `titleBarOverlay` 或自己处理右上角悬停。再不行退回「保留系统标题栏」（会多占约 30 px 高度，不影响其他部分） |
+| **TypeScript 7.0.2 是 Go 重写的原生版**，还很新 | 钉死版本（M1a 实测通过，注意其已移除 `baseUrl`，`paths` 需以 `./` 开头）。若后续出诡异问题再退回 6.x 最后一版 |
+| **asar 内 wasm / Worker 能否加载** | **M1a 已实测通过（2026-12-08）**：`asar: true` 且无需 `asarUnpack`，任务进程内 EmbedPDF wasm 渲染首页耗时 280 ms（字体经 `KAIJUAN_FONT_DIR` 从 `resources/fonts/` 读取）；M1b 引入渲染进程 Web Worker 后再复核一次 |
+| frameless 下贴靠、双击最大化、Snap Layouts、高对比度 | M1a 已验自绘按钮最大化/还原与单测几何回落；Win11 Snap Layouts 在 `frame: false` 下不出属已知代价，双击/贴靠/高对比度/高 DPI 留 M1b 外壳联调时一并真机复核，必要时切 `titleBarOverlay` 或退回系统标题栏 |
 | 多文档内存（M0 单份已 914 MB） | M1b 开工 spike，判据见 §4.2 |
 | EmbedPDF 3.x 年轻，thumbnail / print 没跟到 3.x | 两者自己写；锁死 3.6.0，升级前重跑 M0 的 9 项 |
 | 单实例 + 文件关联的参数传递 | 第一次启动走 `process.argv`、后续走 `second-instance`，两条路都要测 |
