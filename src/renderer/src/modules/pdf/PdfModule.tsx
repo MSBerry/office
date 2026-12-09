@@ -1,0 +1,475 @@
+// PDF 文档模块（实现 DocumentModule 契约）：
+// - 功能区仅提供「开始」一个标签（spec §2）；
+// - 文档状态（页码、缩放、视图模式、选中复制）全部直读 EmbedPDF hooks，绝不抄进 zustand（spec §4.4）。
+import { useState } from 'react';
+import type { FailedDocumentInfo, LockedDocumentInfo } from '@embedpdf/core';
+import { LinkLayer } from '@embedpdf/react/link';
+import { RenderLayer } from '@embedpdf/react/render';
+import {
+  DocumentGate,
+  DocumentScope,
+  useDocument,
+  useDocuments,
+} from '@embedpdf/react/runtime';
+import { SearchLayer, useSearch } from '@embedpdf/react/search';
+import {
+  SelectionClipboard,
+  SelectionLayer,
+  copySelection,
+  useSelection,
+  useSelectionState,
+} from '@embedpdf/react/selection';
+import {
+  Scrollbar,
+  Stage,
+  ZoomMode,
+  useStage,
+  useStageSettings,
+  useStageState,
+} from '@embedpdf/react/stage';
+import type { DocumentModule } from '@renderer/shell/module.ts';
+import { useShellStore } from '@renderer/shell/store.ts';
+import { OutlinePanel } from './panels/OutlinePanel.tsx';
+import { ThumbnailsPanel } from './panels/ThumbnailsPanel.tsx';
+import { PrintDialog } from './PrintDialog.tsx';
+import { SearchBar } from './SearchBar.tsx';
+
+function RibbonGroup({ label, children }: { label: string; children: React.ReactNode }): React.JSX.Element {
+  return (
+    <div className="flex shrink-0 flex-col items-center border-r border-zinc-200 px-3 last:border-r-0">
+      <div className="flex items-center gap-1">{children}</div>
+      <span className="mt-0.5 text-[10px] text-zinc-400">{label}</span>
+    </div>
+  );
+}
+
+function RibbonBtn({
+  label,
+  title,
+  active = false,
+  disabled = false,
+  onClick,
+}: {
+  label: string;
+  title?: string;
+  active?: boolean;
+  disabled?: boolean;
+  onClick(): void;
+}): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      title={title ?? label}
+      disabled={disabled}
+      onClick={onClick}
+      className={`rounded px-2 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+        active
+          ? 'bg-blue-50 font-medium text-blue-700 ring-1 ring-blue-200'
+          : 'text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900'
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
+function PdfRibbonContent({ onOpenFile }: { tabId: string; onOpenFile: () => void }): React.JSX.Element {
+  const doc = useDocument();
+  const ready = doc.status === 'ready';
+  const stage = useStage();
+  const stageState = useStageState();
+  const stageSettings = useStageSettings();
+  const selection = useSelection();
+  const hasSelection = useSelectionState((s) => s.hasSelection);
+
+  const sidebarPanel = useShellStore((s) => s.sidebarPanel);
+  const toggleSidebarPanel = useShellStore((s) => s.toggleSidebarPanel);
+  const setSearchOpen = useShellStore((s) => s.setSearchOpen);
+  const setPrintOpen = useShellStore((s) => s.setPrintOpen);
+
+  const isContinuousSingle = stageSettings.flow === 'continuous' && stageSettings.spread === 'none';
+  const isSinglePage = stageSettings.flow === 'paged' && stageSettings.spread === 'none';
+  const isDoublePage = stageSettings.spread !== 'none';
+
+  return (
+    <div className="flex items-center">
+      <RibbonGroup label="文件">
+        <RibbonBtn label="打开" title="打开 PDF（Ctrl+O）" onClick={onOpenFile} />
+        <RibbonBtn
+          label="打印"
+          title="打印当前文档（Ctrl+P）"
+          disabled={!ready}
+          onClick={() => setPrintOpen(true)}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="视图">
+        <RibbonBtn
+          label="连续滚动"
+          active={ready && isContinuousSingle}
+          disabled={!ready}
+          onClick={() => stage.updateSettings({ flow: 'continuous', spread: 'none' })}
+        />
+        <RibbonBtn
+          label="单页"
+          active={ready && isSinglePage}
+          disabled={!ready}
+          onClick={() => stage.updateSettings({ flow: 'paged', spread: 'none' })}
+        />
+        <RibbonBtn
+          label="双页"
+          active={ready && isDoublePage}
+          disabled={!ready}
+          onClick={() => stage.updateSettings({ flow: 'continuous', spread: 'odd' })}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="缩放">
+        <RibbonBtn
+          label="缩小"
+          title="缩小（Ctrl+-）"
+          disabled={!ready || !stage.canZoomOut()}
+          onClick={() => stage.zoomOut()}
+        />
+        <RibbonBtn
+          label="放大"
+          title="放大（Ctrl++）"
+          disabled={!ready || !stage.canZoomIn()}
+          onClick={() => stage.zoomIn()}
+        />
+        <RibbonBtn
+          label="适合宽度"
+          active={ready && stageState.zoomMode === ZoomMode.FitWidth}
+          disabled={!ready}
+          onClick={() => stage.fitWidth()}
+        />
+        <RibbonBtn
+          label="整页"
+          active={ready && stageState.zoomMode === ZoomMode.FitPage}
+          disabled={!ready}
+          onClick={() => stage.fitPage()}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="面板与导航">
+        <RibbonBtn
+          label="缩略图"
+          active={sidebarPanel === 'thumbnails'}
+          disabled={!ready}
+          onClick={() => toggleSidebarPanel('thumbnails')}
+        />
+        <RibbonBtn
+          label="目录"
+          active={sidebarPanel === 'outline'}
+          disabled={!ready}
+          onClick={() => toggleSidebarPanel('outline')}
+        />
+        <RibbonBtn
+          label="上一页"
+          disabled={!ready || stageState.currentPageIndex <= 0}
+          onClick={() => stage.previousPage()}
+        />
+        <RibbonBtn
+          label="下一页"
+          disabled={!ready || stageState.currentPageIndex >= stageState.pageCount - 1}
+          onClick={() => stage.nextPage()}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="查找与复制">
+        <RibbonBtn
+          label="搜索"
+          title="查找文字（Ctrl+F）"
+          disabled={!ready}
+          onClick={() => setSearchOpen(true)}
+        />
+        <RibbonBtn
+          label="复制文字"
+          title="复制选中文字（Ctrl+C）"
+          disabled={!ready || !hasSelection}
+          onClick={() => void copySelection(selection)}
+        />
+      </RibbonGroup>
+    </div>
+  );
+}
+
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+
+function PdfStatusBarContent(): React.JSX.Element {
+  const doc = useDocument();
+  const stage = useStage();
+  const stageState = useStageState();
+  const [pageDraft, setPageDraft] = useState<string | null>(null);
+
+  if (doc.status !== 'ready') {
+    return (
+      <div className="flex w-full items-center justify-between">
+        <span>{doc.status === 'locked' ? '等待输入密码…' : doc.status === 'error' ? '打开失败' : '正在加载文档…'}</span>
+        <span>{doc.name ?? ''}</span>
+      </div>
+    );
+  }
+
+  const currentPage = stageState.currentPageIndex + 1;
+  const totalPages = stageState.pageCount;
+  const zoomPercent = Math.round(stageState.zoomLevel * 100);
+
+  function commitPageJump(): void {
+    if (pageDraft === null) return;
+    const n = Number.parseInt(pageDraft.trim(), 10);
+    setPageDraft(null);
+    if (!Number.isNaN(n) && n >= 1 && n <= totalPages) {
+      stage.goToPage(n - 1, { behavior: 'instant' });
+    }
+  }
+
+  return (
+    <div className="flex w-full items-center justify-between gap-4">
+      {/* 左侧页码与直跳输入 */}
+      <div className="flex items-center gap-1.5" data-testid="status-page">
+        <span>第</span>
+        <input
+          type="text"
+          aria-label="当前页码"
+          value={pageDraft ?? String(currentPage)}
+          onFocus={() => setPageDraft(String(currentPage))}
+          onChange={(e) => setPageDraft(e.target.value)}
+          onBlur={commitPageJump}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              commitPageJump();
+              e.currentTarget.blur();
+            } else if (e.key === 'Escape') {
+              setPageDraft(null);
+              e.currentTarget.blur();
+            }
+          }}
+          className="h-5 w-11 rounded border border-zinc-300 bg-white px-1 text-center text-xs text-zinc-800 outline-none focus:border-blue-500"
+        />
+        <span>页 / 共 {totalPages} 页</span>
+      </div>
+
+      {/* 右侧缩放控制 */}
+      <div className="flex items-center gap-1" data-testid="status-zoom">
+        <button
+          type="button"
+          aria-label="状态栏缩小"
+          onClick={() => stage.zoomOut()}
+          className="rounded px-1.5 py-0.5 hover:bg-zinc-200"
+        >
+          －
+        </button>
+        <select
+          aria-label="缩放比例"
+          value={ZOOM_PRESETS.some((z) => Math.round(z * 100) === zoomPercent) ? String(zoomPercent) : 'custom'}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val === 'fit-width') stage.fitWidth();
+            else if (val === 'fit-page') stage.fitPage();
+            else {
+              const pct = Number(val);
+              if (!Number.isNaN(pct)) stage.zoomTo({ level: pct / 100 });
+            }
+          }}
+          className="h-5 rounded border border-zinc-300 bg-white px-1 text-xs text-zinc-700 outline-none focus:border-blue-500"
+        >
+          {!ZOOM_PRESETS.some((z) => Math.round(z * 100) === zoomPercent) && (
+            <option value="custom">{zoomPercent}%</option>
+          )}
+          {ZOOM_PRESETS.map((z) => {
+            const pct = Math.round(z * 100);
+            return (
+              <option key={pct} value={String(pct)}>
+                {pct}%
+              </option>
+            );
+          })}
+          <option value="fit-width">适合宽度</option>
+          <option value="fit-page">整页</option>
+        </select>
+        <button
+          type="button"
+          aria-label="状态栏放大"
+          onClick={() => stage.zoomIn()}
+          className="rounded px-1.5 py-0.5 hover:bg-zinc-200"
+        >
+          ＋
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PasswordPrompt({ doc }: { doc: LockedDocumentInfo }): React.JSX.Element {
+  const documents = useDocuments();
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  async function submit(e: React.FormEvent): Promise<void> {
+    e.preventDefault();
+    if (password === '') return;
+    setSubmitting(true);
+    try {
+      await documents.unlock(doc.id, { password });
+    } catch {
+      // 密码错误会通过 doc.passwordProvided 反映
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="flex h-full items-center justify-center bg-zinc-100 p-6">
+      <form
+        onSubmit={(e) => void submit(e)}
+        className="w-full max-w-sm space-y-3 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm"
+      >
+        <h2 className="text-sm font-semibold text-zinc-900">文档受密码保护</h2>
+        <p className="text-xs text-zinc-500">请输入打开密码以查看「{doc.name ?? '此文档'}」：</p>
+        <input
+          type="password"
+          autoFocus
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="输入打开密码"
+          className="w-full rounded border border-zinc-300 px-3 py-1.5 text-sm outline-none focus:border-blue-500"
+        />
+        {doc.passwordProvided && <div className="text-xs text-red-600">密码不正确，请重新输入</div>}
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={submitting || password === ''}
+            className="rounded bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            {submitting ? '正在验证…' : '打开'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function DocumentErrorView({ doc, path }: { doc: FailedDocumentInfo; path: string }): React.JSX.Element {
+  return (
+    <div className="flex h-full items-center justify-center bg-zinc-100 p-6">
+      <div className="w-full max-w-md space-y-3 rounded-xl border border-zinc-200 bg-white p-6 text-sm shadow-sm">
+        <div className="font-semibold text-red-700">无法打开该文件</div>
+        <p className="text-xs text-zinc-600">
+          文件损坏或不是有效的 PDF 文档（{doc.error?.message ?? '未知错误'}）。
+        </p>
+        <div className="rounded bg-zinc-50 p-2 font-mono text-[11px] break-all text-zinc-500">{path}</div>
+        <button
+          type="button"
+          onClick={() => window.kaijuan.log.revealFolder()}
+          className="rounded border border-zinc-300 px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-100"
+        >
+          打开日志文件夹
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function StageWithLayers(): React.JSX.Element {
+  const search = useSearch();
+  return (
+    <>
+      <SelectionClipboard />
+      <Stage
+        className="h-full w-full bg-zinc-200/80"
+        overlay={
+          <>
+            <Scrollbar axis="y" />
+            <Scrollbar axis="x" />
+          </>
+        }
+      >
+        {() => (
+          <>
+            <RenderLayer />
+            <SelectionLayer />
+            <SearchLayer onHitClick={(hit) => search.goToHit(hit)} />
+            <LinkLayer />
+          </>
+        )}
+      </Stage>
+    </>
+  );
+}
+
+function PdfDocumentView({ docId, path }: { docId: string; path: string }): React.JSX.Element {
+  const sidebarPanel = useShellStore((s) => s.sidebarPanel);
+  const setSidebarPanel = useShellStore((s) => s.setSidebarPanel);
+
+  return (
+    <DocumentScope id={docId}>
+      <div className="relative flex h-full w-full overflow-hidden">
+        <DocumentGate
+          fallback={
+            <div className="flex h-full w-full items-center justify-center bg-zinc-100 text-sm text-zinc-500">
+              正在打开 PDF…
+            </div>
+          }
+          locked={(lockedDoc) => <PasswordPrompt doc={lockedDoc} />}
+          error={(failedDoc) => <DocumentErrorView doc={failedDoc} path={path} />}
+        >
+          {/* 左侧面板：缩略图 / 目录切换 */}
+          {sidebarPanel !== null && (
+            <aside className="flex h-full w-56 shrink-0 flex-col border-r border-zinc-200 bg-zinc-50">
+              <div className="flex h-8 shrink-0 items-center border-b border-zinc-200 bg-white px-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSidebarPanel('thumbnails')}
+                  className={`rounded px-2.5 py-1 ${
+                    sidebarPanel === 'thumbnails' ? 'bg-blue-50 font-medium text-blue-700' : 'text-zinc-600 hover:bg-zinc-100'
+                  }`}
+                >
+                  缩略图
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSidebarPanel('outline')}
+                  className={`rounded px-2.5 py-1 ${
+                    sidebarPanel === 'outline' ? 'bg-blue-50 font-medium text-blue-700' : 'text-zinc-600 hover:bg-zinc-100'
+                  }`}
+                >
+                  目录
+                </button>
+                <button
+                  type="button"
+                  aria-label="折叠侧栏"
+                  onClick={() => setSidebarPanel(null)}
+                  className="ml-auto rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="min-h-0 flex-1">
+                {sidebarPanel === 'thumbnails' ? <ThumbnailsPanel /> : <OutlinePanel />}
+              </div>
+            </aside>
+          )}
+
+          {/* 主阅读区 */}
+          <div className="relative min-w-0 flex-1 overflow-hidden">
+            <SearchBar />
+            <StageWithLayers />
+          </div>
+
+          <PrintDialog />
+        </DocumentGate>
+      </div>
+    </DocumentScope>
+  );
+}
+
+export const pdfModule: DocumentModule = {
+  id: 'pdf',
+  extensions: ['.pdf'],
+  // spec §2：M1b 功能区只出「开始」一个标签，其余随各自里程碑出现
+  ribbonTabs: [{ id: 'home', label: '开始' }],
+  DocumentView: PdfDocumentView,
+  RibbonContent: PdfRibbonContent,
+  StatusBarContent: PdfStatusBarContent,
+};
