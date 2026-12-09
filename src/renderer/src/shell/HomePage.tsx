@@ -27,7 +27,7 @@ function formatTime(ts: number): string {
 }
 
 /**
- * 首页（按 spec §2：M1b 不做右侧多文件工具区，仅保留最近文件与打开入口）。
+ * 首页（设计 §5）：左侧最近文件，右侧放不针对单个文档的多文件入口（M2 先落「合并 PDF」）。
  */
 export function HomePage({
   onOpenDialog,
@@ -37,17 +37,18 @@ export function HomePage({
 }: HomePageProps): React.JSX.Element {
   const recent = useShellStore((s) => s.recent);
   const appInfo = useShellStore((s) => s.appInfo);
+  const setMergeOpen = useShellStore((s) => s.setMergeOpen);
   const missingCount = recent.filter((item) => item.missing).length;
 
   return (
     <div className="flex h-full flex-col overflow-auto bg-zinc-50 px-8 py-7 text-zinc-800">
-      <div className="mx-auto w-full max-w-4xl space-y-6">
+      <div className="mx-auto w-full max-w-5xl space-y-6">
         {/* 顶栏操作区 */}
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-white px-6 py-5 shadow-2xs">
           <div className="space-y-1">
             <h1 className="text-lg font-semibold text-zinc-900">开卷办公</h1>
             <p className="text-xs text-zinc-500">
-              本地离线 PDF 阅读器 · 支持将 .pdf 文件直接拖入窗口打开（Ctrl+O）
+              本地离线 PDF 工具 · 支持将 .pdf 文件直接拖入窗口打开（Ctrl+O）
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -61,88 +62,114 @@ export function HomePage({
           </div>
         </div>
 
-        {/* 最近文件 */}
-        <section className="rounded-xl border border-zinc-200 bg-white shadow-2xs">
-          <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-3">
-            <h2 className="text-sm font-semibold text-zinc-800">最近文件</h2>
-            {missingCount > 0 && (
-              <button
-                type="button"
-                onClick={onClearMissingRecent}
-                className="rounded px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
-              >
-                一键移除失效项（{missingCount}）
-              </button>
-            )}
-          </div>
-
-          {recent.length === 0 ? (
-            <div className="px-6 py-14 text-center text-sm text-zinc-400">
-              还没有打开过 PDF。点击上方「打开 PDF 文件」，或直接把 PDF 拖进窗口。
-            </div>
-          ) : (
-            <ul className="divide-y divide-zinc-100">
-              {recent.map((item) => (
-                <li
-                  key={item.path}
-                  className={`flex items-center justify-between gap-3 px-5 py-3 text-sm ${
-                    item.missing ? 'bg-zinc-50/70 text-zinc-400' : 'hover:bg-blue-50/40'
-                  }`}
+        {/* 主体双栏：左最近文件，右多文件工具 */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_260px]">
+          {/* 最近文件 */}
+          <section className="rounded-xl border border-zinc-200 bg-white shadow-2xs">
+            <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-3">
+              <h2 className="text-sm font-semibold text-zinc-800">最近文件</h2>
+              {missingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearMissingRecent}
+                  className="rounded px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
                 >
-                  <button
-                    type="button"
-                    disabled={item.missing}
-                    onClick={() => onOpenPath(item.path)}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-not-allowed"
-                  >
-                    <span
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xs font-semibold ${
-                        item.missing ? 'bg-zinc-200 text-zinc-400' : 'bg-red-50 text-red-600'
-                      }`}
-                    >
-                      PDF
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className={`truncate font-medium ${item.missing ? 'line-through' : 'text-zinc-900'}`}>
-                          {fileNameOf(item.path)}
-                        </span>
-                        {item.missing && (
-                          <span className="shrink-0 rounded bg-zinc-200 px-1.5 py-0.5 text-[10px] text-zinc-500">
-                            文件已不存在
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate font-mono text-xs text-zinc-400">{item.path}</div>
-                    </div>
-                  </button>
+                  一键移除失效项（{missingCount}）
+                </button>
+              )}
+            </div>
 
-                  <div className="flex shrink-0 items-center gap-2 text-xs text-zinc-400">
-                    <span className="hidden sm:inline">{formatTime(item.openedAt)}</span>
-                    {!item.missing && (
-                      <button
-                        type="button"
-                        onClick={() => window.kaijuan.shell.openPath(item.path)}
-                        className="rounded px-2 py-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
-                        title="打开所在文件夹"
-                      >
-                        定位
-                      </button>
-                    )}
+            {recent.length === 0 ? (
+              <div className="px-6 py-14 text-center text-sm text-zinc-400">
+                还没有打开过 PDF。点击上方「打开 PDF 文件」，或直接把 PDF 拖进窗口。
+              </div>
+            ) : (
+              <ul className="divide-y divide-zinc-100">
+                {recent.map((item) => (
+                  <li
+                    key={item.path}
+                    className={`flex items-center justify-between gap-3 px-5 py-3 text-sm ${
+                      item.missing ? 'bg-zinc-50/70 text-zinc-400' : 'hover:bg-blue-50/40'
+                    }`}
+                  >
                     <button
                       type="button"
-                      onClick={() => onRemoveRecent(item.path)}
-                      className="rounded px-2 py-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600"
-                      title="从最近列表移除"
+                      disabled={item.missing}
+                      onClick={() => onOpenPath(item.path)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-not-allowed"
                     >
-                      移除
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xs font-semibold ${
+                          item.missing ? 'bg-zinc-200 text-zinc-400' : 'bg-red-50 text-red-600'
+                        }`}
+                      >
+                        PDF
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className={`truncate font-medium ${item.missing ? 'line-through' : 'text-zinc-900'}`}>
+                            {fileNameOf(item.path)}
+                          </span>
+                          {item.missing && (
+                            <span className="shrink-0 rounded bg-zinc-200 px-1.5 py-0.5 text-[10px] text-zinc-500">
+                              文件已不存在
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate font-mono text-xs text-zinc-400">{item.path}</div>
+                      </div>
                     </button>
+
+                    <div className="flex shrink-0 items-center gap-2 text-xs text-zinc-400">
+                      <span className="hidden sm:inline">{formatTime(item.openedAt)}</span>
+                      {!item.missing && (
+                        <button
+                          type="button"
+                          onClick={() => window.kaijuan.shell.openPath(item.path)}
+                          className="rounded px-2 py-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+                          title="打开所在文件夹"
+                        >
+                          定位
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onRemoveRecent(item.path)}
+                        className="rounded px-2 py-1 text-zinc-400 hover:bg-zinc-100 hover:text-red-600"
+                        title="从最近列表移除"
+                      >
+                        移除
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {/* 右侧多文件工具区（设计 §5） */}
+          <aside className="space-y-3">
+            <section className="rounded-xl border border-zinc-200 bg-white p-4 shadow-2xs">
+              <h2 className="mb-3 text-sm font-semibold text-zinc-800">多文件工具</h2>
+              <button
+                type="button"
+                data-testid="btn-open-merge"
+                onClick={() => setMergeOpen(true)}
+                className="flex w-full items-start gap-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 text-left transition-colors hover:border-blue-300 hover:bg-blue-50/50"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-sm font-semibold text-blue-700">
+                  合
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-zinc-900">合并 PDF</div>
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    把多个 PDF 按顺序合为一份，支持为每个文件挑选页码范围
                   </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+                </div>
+              </button>
+            </section>
+          </aside>
+        </div>
 
         {/* 底部说明（设计 §5：Windows 默认程序提示） */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">

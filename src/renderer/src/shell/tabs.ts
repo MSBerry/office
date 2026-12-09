@@ -7,6 +7,17 @@ export interface TabItem {
   url: string;
   token: string;
   sizeBytes: number;
+  mtimeMs?: number;
+  hasSignature?: boolean;
+  /** 是否存在未保存改动（显示标签圆点 •，关标签/退出时拦住提示）。 */
+  dirty?: boolean;
+  /** 自上次保存后是否动过页面结构（删除/插入/重排/旋转），决定重写保存与签名失效提示。 */
+  structuralDirty?: boolean;
+  /** 历史步数游标，用来在撤销回原状时自动清掉脏标。 */
+  editDepth?: number;
+  savedDepth?: number;
+  /** 若是从崩溃恢复副本打开的，记录副本 docId，保存或放弃时删除对应恢复文件。 */
+  recoveryDocId?: string;
 }
 
 export const LARGE_FILE_BYTES = 100 * 1024 * 1024;

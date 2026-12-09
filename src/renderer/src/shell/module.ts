@@ -6,11 +6,24 @@ export interface RibbonTabSpec {
   label: string;
 }
 
+export interface RibbonContentProps {
+  tabId: string;
+  onOpenFile(): void;
+  onSave(): void;
+  onSaveAs(): void;
+}
+
+export interface DocumentViewProps {
+  docId: string;
+  path: string;
+  onOpenPath(path: string): void;
+}
+
 export interface DocumentModule {
   id: string;
   extensions: readonly string[];
   ribbonTabs: readonly RibbonTabSpec[];
-  DocumentView: ComponentType<{ docId: string; path: string }>;
-  RibbonContent: ComponentType<{ tabId: string; onOpenFile: () => void }>;
+  DocumentView: ComponentType<DocumentViewProps>;
+  RibbonContent: ComponentType<RibbonContentProps>;
   StatusBarContent: ComponentType;
 }

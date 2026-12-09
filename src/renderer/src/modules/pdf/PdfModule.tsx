@@ -1,8 +1,9 @@
 // PDF 文档模块（实现 DocumentModule 契约）：
-// - 功能区仅提供「开始」一个标签（spec §2）；
-// - 文档状态（页码、缩放、视图模式、选中复制）全部直读 EmbedPDF hooks，绝不抄进 zustand（spec §4.4）。
+// - M2 提供「开始」「页面」两个功能区标签（设计 §5、§7.2）；
+// - 文档阅读状态（页码、缩放、视图模式、选中复制、撤销/重做）全部直读 EmbedPDF hooks（spec §4.4）。
 import { useState } from 'react';
 import type { FailedDocumentInfo, LockedDocumentInfo } from '@embedpdf/core';
+import { useHistory, useHistoryEvent, useHistoryState } from '@embedpdf/react/history';
 import { LinkLayer } from '@embedpdf/react/link';
 import { RenderLayer } from '@embedpdf/react/render';
 import {
@@ -27,12 +28,14 @@ import {
   useStageSettings,
   useStageState,
 } from '@embedpdf/react/stage';
-import type { DocumentModule } from '@renderer/shell/module.ts';
+import type { DocumentModule, DocumentViewProps, RibbonContentProps } from '@renderer/shell/module.ts';
 import { useShellStore } from '@renderer/shell/store.ts';
 import { OutlinePanel } from './panels/OutlinePanel.tsx';
 import { ThumbnailsPanel } from './panels/ThumbnailsPanel.tsx';
 import { PrintDialog } from './PrintDialog.tsx';
 import { SearchBar } from './SearchBar.tsx';
+import { SplitDialog } from './SplitDialog.tsx';
+import { usePageActions } from './usePageActions.ts';
 
 function RibbonGroup({ label, children }: { label: string; children: React.ReactNode }): React.JSX.Element {
   return (
@@ -46,26 +49,33 @@ function RibbonGroup({ label, children }: { label: string; children: React.React
 function RibbonBtn({
   label,
   title,
+  testId,
   active = false,
   disabled = false,
+  danger = false,
   onClick,
 }: {
   label: string;
   title?: string;
+  testId?: string;
   active?: boolean;
   disabled?: boolean;
+  danger?: boolean;
   onClick(): void;
 }): React.JSX.Element {
   return (
     <button
       type="button"
+      data-testid={testId}
       title={title ?? label}
       disabled={disabled}
       onClick={onClick}
       className={`rounded px-2 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
         active
           ? 'bg-blue-50 font-medium text-blue-700 ring-1 ring-blue-200'
-          : 'text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900'
+          : danger
+            ? 'text-red-600 hover:bg-red-50 hover:text-red-700'
+            : 'text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900'
       }`}
     >
       {label}
@@ -73,7 +83,11 @@ function RibbonBtn({
   );
 }
 
-function PdfRibbonContent({ onOpenFile }: { tabId: string; onOpenFile: () => void }): React.JSX.Element {
+function HomeRibbonContent({
+  onOpenFile,
+  onSave,
+  onSaveAs,
+}: Omit<RibbonContentProps, 'tabId'>): React.JSX.Element {
   const doc = useDocument();
   const ready = doc.status === 'ready';
   const stage = useStage();
@@ -81,11 +95,15 @@ function PdfRibbonContent({ onOpenFile }: { tabId: string; onOpenFile: () => voi
   const stageSettings = useStageSettings();
   const selection = useSelection();
   const hasSelection = useSelectionState((s) => s.hasSelection);
+  const history = useHistory();
+  const canUndo = useHistoryState((s) => s.canUndo);
+  const canRedo = useHistoryState((s) => s.canRedo);
 
   const sidebarPanel = useShellStore((s) => s.sidebarPanel);
   const toggleSidebarPanel = useShellStore((s) => s.toggleSidebarPanel);
   const setSearchOpen = useShellStore((s) => s.setSearchOpen);
   const setPrintOpen = useShellStore((s) => s.setPrintOpen);
+  const activeTab = useShellStore((s) => s.tabs.find((t) => t.id === s.activeTabId));
 
   const isContinuousSingle = stageSettings.flow === 'continuous' && stageSettings.spread === 'none';
   const isSinglePage = stageSettings.flow === 'paged' && stageSettings.spread === 'none';
@@ -96,10 +114,42 @@ function PdfRibbonContent({ onOpenFile }: { tabId: string; onOpenFile: () => voi
       <RibbonGroup label="文件">
         <RibbonBtn label="打开" title="打开 PDF（Ctrl+O）" onClick={onOpenFile} />
         <RibbonBtn
+          label="保存"
+          testId="btn-save"
+          title="保存（Ctrl+S）"
+          active={Boolean(activeTab?.dirty)}
+          disabled={!ready}
+          onClick={onSave}
+        />
+        <RibbonBtn
+          label="另存为"
+          testId="btn-save-as"
+          title="另存为新 PDF（Ctrl+Shift+S）"
+          disabled={!ready}
+          onClick={onSaveAs}
+        />
+        <RibbonBtn
           label="打印"
           title="打印当前文档（Ctrl+P）"
           disabled={!ready}
           onClick={() => setPrintOpen(true)}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="编辑">
+        <RibbonBtn
+          label="撤销"
+          testId="btn-undo"
+          title="撤销（Ctrl+Z）"
+          disabled={!ready || !canUndo}
+          onClick={() => history.undo()}
+        />
+        <RibbonBtn
+          label="重做"
+          testId="btn-redo"
+          title="重做（Ctrl+Y）"
+          disabled={!ready || !canRedo}
+          onClick={() => history.redo()}
         />
       </RibbonGroup>
 
@@ -192,6 +242,122 @@ function PdfRibbonContent({ onOpenFile }: { tabId: string; onOpenFile: () => voi
       </RibbonGroup>
     </div>
   );
+}
+
+function PageRibbonContent({ onSave }: { onSave(): void }): React.JSX.Element {
+  const doc = useDocument();
+  const ready = doc.status === 'ready';
+  const history = useHistory();
+  const canUndo = useHistoryState((s) => s.canUndo);
+  const canRedo = useHistoryState((s) => s.canRedo);
+  const actions = usePageActions();
+  const setSplitOpen = useShellStore((s) => s.setSplitOpen);
+  const activeTab = useShellStore((s) => s.tabs.find((t) => t.id === s.activeTabId));
+
+  const targetCount = actions.selected.length > 0 ? actions.selected.length : 1;
+  const canDelete = ready && actions.canEdit && actions.pages.length > targetCount;
+
+  return (
+    <div className="flex items-center">
+      <RibbonGroup label="旋转">
+        <RibbonBtn
+          label="顺时针 90°"
+          testId="btn-rotate-cw"
+          title="将选中页（或当前页）顺时针旋转 90°"
+          disabled={!ready || !actions.canEdit}
+          onClick={() => void actions.rotate(90)}
+        />
+        <RibbonBtn
+          label="逆时针 90°"
+          testId="btn-rotate-ccw"
+          title="将选中页（或当前页）逆时针旋转 90°"
+          disabled={!ready || !actions.canEdit}
+          onClick={() => void actions.rotate(-90)}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="增删页面">
+        <RibbonBtn
+          label="插入空白页"
+          testId="btn-insert-blank"
+          title="在当前页后插入一页空白页"
+          disabled={!ready || !actions.canEdit}
+          onClick={() => void actions.insertBlank()}
+        />
+        <RibbonBtn
+          label="从文件插入"
+          testId="btn-insert-file"
+          title="从另一个 PDF 文件中插入页面到当前页后"
+          disabled={!ready || !actions.canEdit}
+          onClick={() => void actions.insertFromFile()}
+        />
+        <RibbonBtn
+          label="删除页"
+          testId="btn-delete-page"
+          title="删除选中页（或当前页）"
+          danger
+          disabled={!canDelete}
+          onClick={() => void actions.deletePages()}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="导出与拆分">
+        <RibbonBtn
+          label="提取为新文件"
+          testId="btn-extract-pages"
+          title="把选中页（或当前页）单独导出为新 PDF"
+          disabled={!ready || !actions.canExtract}
+          onClick={() => void actions.extractPages()}
+        />
+        <RibbonBtn
+          label="拆分文档"
+          testId="btn-split-doc"
+          title="按每 N 页 / 页码范围 / 一级书签拆分为多个 PDF"
+          disabled={!ready}
+          onClick={() => setSplitOpen(true)}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="保存与撤销">
+        <RibbonBtn
+          label="保存"
+          active={Boolean(activeTab?.dirty)}
+          disabled={!ready}
+          onClick={onSave}
+        />
+        <RibbonBtn
+          label="撤销"
+          disabled={!ready || !canUndo}
+          onClick={() => history.undo()}
+        />
+        <RibbonBtn
+          label="重做"
+          disabled={!ready || !canRedo}
+          onClick={() => history.redo()}
+        />
+      </RibbonGroup>
+
+      {actions.selected.length > 1 && (
+        <div className="ml-3 flex items-center gap-2 rounded bg-blue-50 px-2.5 py-1 text-xs text-blue-700">
+          <span>已选中 {actions.selected.length} 页</span>
+          <button
+            type="button"
+            onClick={actions.clearSelection}
+            className="underline hover:text-blue-900"
+          >
+            清除
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PdfRibbonContent({ tabId, onOpenFile, onSave, onSaveAs }: RibbonContentProps): React.JSX.Element {
+  if (tabId === 'page') {
+    return <PageRibbonContent onSave={onSave} />;
+  }
+  return <HomeRibbonContent onOpenFile={onOpenFile} onSave={onSave} onSaveAs={onSaveAs} />;
 }
 
 const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
@@ -371,6 +537,18 @@ function DocumentErrorView({ doc, path }: { doc: FailedDocumentInfo; path: strin
   );
 }
 
+/** 订阅当前文档的撤销/重做事件，同步标签栏的脏标游标。 */
+function HistoryDirtyBridge({ docId }: { docId: string }): null {
+  const stepTabHistory = useShellStore((s) => s.stepTabHistory);
+  useHistoryEvent(
+    (h) => h.onUndone,
+    (ev) => {
+      stepTabHistory(docId, ev.redo ? 'redo' : 'undo');
+    },
+  );
+  return null;
+}
+
 function StageWithLayers(): React.JSX.Element {
   const search = useSearch();
   return (
@@ -398,7 +576,7 @@ function StageWithLayers(): React.JSX.Element {
   );
 }
 
-function PdfDocumentView({ docId, path }: { docId: string; path: string }): React.JSX.Element {
+function PdfDocumentView({ docId, path, onOpenPath }: DocumentViewProps): React.JSX.Element {
   const sidebarPanel = useShellStore((s) => s.sidebarPanel);
   const setSidebarPanel = useShellStore((s) => s.setSidebarPanel);
 
@@ -414,6 +592,8 @@ function PdfDocumentView({ docId, path }: { docId: string; path: string }): Reac
           locked={(lockedDoc) => <PasswordPrompt doc={lockedDoc} />}
           error={(failedDoc) => <DocumentErrorView doc={failedDoc} path={path} />}
         >
+          <HistoryDirtyBridge docId={docId} />
+
           {/* 左侧面板：缩略图 / 目录切换 */}
           {sidebarPanel !== null && (
             <aside className="flex h-full w-56 shrink-0 flex-col border-r border-zinc-200 bg-zinc-50">
@@ -458,6 +638,7 @@ function PdfDocumentView({ docId, path }: { docId: string; path: string }): Reac
           </div>
 
           <PrintDialog />
+          <SplitDialog docPath={path} onOpenPath={onOpenPath} />
         </DocumentGate>
       </div>
     </DocumentScope>
@@ -467,8 +648,10 @@ function PdfDocumentView({ docId, path }: { docId: string; path: string }): Reac
 export const pdfModule: DocumentModule = {
   id: 'pdf',
   extensions: ['.pdf'],
-  // spec §2：M1b 功能区只出「开始」一个标签，其余随各自里程碑出现
-  ribbonTabs: [{ id: 'home', label: '开始' }],
+  ribbonTabs: [
+    { id: 'home', label: '开始' },
+    { id: 'page', label: '页面' },
+  ],
   DocumentView: PdfDocumentView,
   RibbonContent: PdfRibbonContent,
   StatusBarContent: PdfStatusBarContent,
