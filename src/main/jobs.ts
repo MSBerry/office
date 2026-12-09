@@ -10,6 +10,7 @@ import type {
 } from '../shared/jobs.ts';
 
 const DEFAULT_TIMEOUT_MS = 300_000;
+const OCR_TIMEOUT_MS = 1_800_000;
 const CANCEL_GRACE_MS = 1_500;
 
 export interface RunJobOptions {
@@ -45,7 +46,7 @@ export function cancelJob(jobId: string): boolean {
  */
 export function runJob(request: JobRequest, options: RunJobOptions | number = {}): Promise<JobResult> {
   const resolved: RunJobOptions = typeof options === 'number' ? { timeoutMs: options } : options;
-  const timeoutMs = resolved.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = resolved.timeoutMs ?? (request.kind === 'ocr' ? OCR_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
   const jobId = 'jobId' in request ? request.jobId : undefined;
 
   return new Promise((resolve) => {
@@ -56,6 +57,7 @@ export function runJob(request: JobRequest, options: RunJobOptions | number = {}
           ...process.env,
           KAIJUAN_FONT_DIR: join(process.resourcesPath, 'fonts'),
           KAIJUAN_QPDF_DIR: join(process.resourcesPath, 'qpdf'),
+          KAIJUAN_OCR_DIR: join(process.resourcesPath, 'ocr'),
         }
       : process.env;
     const child = utilityProcess.fork(join(__dirname, 'jobs.cjs'), [], {
