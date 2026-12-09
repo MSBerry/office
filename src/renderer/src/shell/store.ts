@@ -28,6 +28,11 @@ export interface ShellState {
   signatureOpen: boolean;
   watermarkOpen: boolean;
   pageNumberOpen: boolean;
+  pdfToImagesOpen: boolean;
+  imagesToPdfOpen: boolean;
+  /** null 关闭；'batch' 首页批量压缩；文件路径字符串表示压缩当前文档。 */
+  compressTarget: string | null;
+  protectDialogMode: 'encrypt' | 'decrypt' | null;
   aboutOpen: boolean;
   noticeBanner: string | null;
   toastError: string | null;
@@ -58,6 +63,10 @@ export interface ShellState {
   setSignatureOpen(open: boolean): void;
   setWatermarkOpen(open: boolean): void;
   setPageNumberOpen(open: boolean): void;
+  setPdfToImagesOpen(open: boolean): void;
+  setImagesToPdfOpen(open: boolean): void;
+  setCompressTarget(target: string | null): void;
+  setProtectDialogMode(mode: 'encrypt' | 'decrypt' | null): void;
   setAboutOpen(open: boolean): void;
   dismissNotice(): void;
   setToastError(message: string | null): void;
@@ -81,6 +90,10 @@ export const useShellStore = create<ShellState>((set, get) => ({
   signatureOpen: false,
   watermarkOpen: false,
   pageNumberOpen: false,
+  pdfToImagesOpen: false,
+  imagesToPdfOpen: false,
+  compressTarget: null,
+  protectDialogMode: null,
   aboutOpen: false,
   noticeBanner: null,
   toastError: null,
@@ -204,6 +217,10 @@ export const useShellStore = create<ShellState>((set, get) => ({
   setSignatureOpen: (signatureOpen) => set({ signatureOpen }),
   setWatermarkOpen: (watermarkOpen) => set({ watermarkOpen }),
   setPageNumberOpen: (pageNumberOpen) => set({ pageNumberOpen }),
+  setPdfToImagesOpen: (pdfToImagesOpen) => set({ pdfToImagesOpen }),
+  setImagesToPdfOpen: (imagesToPdfOpen) => set({ imagesToPdfOpen }),
+  setCompressTarget: (compressTarget) => set({ compressTarget }),
+  setProtectDialogMode: (protectDialogMode) => set({ protectDialogMode }),
   setAboutOpen: (aboutOpen) => set({ aboutOpen }),
   dismissNotice: () => set({ noticeBanner: null }),
   setToastError: (toastError) => set({ toastError }),

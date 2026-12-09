@@ -25,7 +25,11 @@ OFL 要求保留版权声明与许可证全文，且不得单独售卖字体。
 - 必须提供 LGPL-3.0 全文；
 - 必须给出 libvips 及其 LGPL 依赖的源码获取途径：https://github.com/libvips/libvips 。
 
-M4 的压缩功能才真正用到它。若 M4 改用别的方案，这一节随之删除。
+M4 的压缩与图片转 PDF 功能使用它进行本地图像重编码。
+
+## qpdf（随 M4 加密/去密码功能分发）
+
+`qpdf` 12.4.3 Windows x64 二进制运行库，采用 Apache-2.0 许可证，随安装包置于 `resources/qpdf/` 供任务进程离线调用。源码与完整许可声明见：https://github.com/qpdf/qpdf 。
 
 ## PaddleOCR 模型（M5 才进安装包）
 

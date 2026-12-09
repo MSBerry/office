@@ -33,6 +33,8 @@ test('启动后首页出现含合并入口，自绘最大化按钮可控窗口�
     await expect(win.getByRole('heading', { name: '开卷办公' })).toBeVisible();
     await expect(win.getByRole('button', { name: '打开 PDF 文件' })).toBeVisible();
     await expect(win.getByTestId('btn-open-merge')).toBeVisible();
+    await expect(win.getByTestId('btn-open-images-to-pdf')).toBeVisible();
+    await expect(win.getByTestId('btn-open-batch-compress')).toBeVisible();
 
     const isMaximized = (): Promise<boolean> =>
       app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isMaximized() ?? false);
@@ -54,7 +56,7 @@ test('启动后首页出现含合并入口，自绘最大化按钮可控窗口�
   }
 });
 
-test('打开 PDF 后显示「开始」「批注」「页面」功能区，支持目录跳转、Ctrl+F 搜索与关闭标签回首页', async () => {
+test('打开 PDF 后显示全部 5 个功能区标签，支持目录跳转、Ctrl+F 搜索与关闭标签回首页', async () => {
   if (!existsSync(ARXIV_PDF) || !existsSync(CONTRACT_PDF)) {
     console.warn(`[test:e2e] 跳过阅读器样本用例：样本目录不存在（${SAMPLES}）`);
     test.skip();
@@ -67,7 +69,7 @@ test('打开 PDF 后显示「开始」「批注」「页面」功能区，支持
 
     // 1. 等文档渲染完成并核对状态栏页数与功能区标签
     await expect(win.getByTestId('status-page')).toContainText('共 15 页', { timeout: 20_000 });
-    await expect(win.locator('[data-testid^="ribbon-tab-"]')).toHaveText(['开始', '批注', '页面']);
+    await expect(win.locator('[data-testid^="ribbon-tab-"]')).toHaveText(['开始', '批注', '页面', '转换', '保护']);
 
     // 2. 切到目录面板并点击书签跳转
     await win.locator('aside').getByRole('button', { name: '目录' }).click();
@@ -261,6 +263,69 @@ test('M3 签名图案保存压平固定、文字水印与页码写入后重开�
     await expect(win.getByTestId('search-counter')).not.toHaveText('0 / 0', { timeout: 15_000 });
     await win.getByLabel('查找文字').fill('第 1 页 共 3 页');
     await expect(win.getByTestId('search-counter')).toHaveText('1 / 1', { timeout: 15_000 });
+  } finally {
+    await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('M4 PDF 转图片、压缩提示与 qpdf 加密/打开输密码/去密码全链路', async () => {
+  if (!existsSync(CONTRACT_PDF)) {
+    console.warn(`[test:e2e] 跳过 M4 转换与加密用例：样本不存在（${CONTRACT_PDF}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-m4-e2e-'));
+  const workPdf = join(workDir, 'contract-m4.pdf');
+  copyFileSync(CONTRACT_PDF, workPdf);
+
+  const { app, cleanup } = await launchIsolated([workPdf]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 20_000 });
+
+    // 1. 切到「转换」标签，导出 3 页 PNG 图片
+    await win.getByTestId('ribbon-tab-convert').click();
+    await win.getByTestId('btn-pdf-to-images').click();
+    await expect(win.getByTestId('pdf-to-images-dialog')).toBeVisible();
+    await win.getByTestId('btn-start-pdf-to-images').click();
+    await expect(win.getByTestId('pdf-to-images-dialog')).toContainText('共导出 3 张图片', { timeout: 30_000 });
+    await win.getByTestId('pdf-to-images-dialog').getByRole('button', { name: '关闭' }).click();
+
+    const exportedPngs = readdirSync(workDir).filter((f) => f.startsWith('contract-m4_') && f.endsWith('.png'));
+    expect(exportedPngs).toHaveLength(3);
+
+    // 2. 压缩当前纯文字合同，应识别或给出明确结果
+    await win.getByTestId('btn-compress-current').click();
+    await expect(win.getByTestId('compress-dialog')).toBeVisible();
+    await win.getByTestId('btn-start-compress').click();
+    await expect(win.getByTestId('compress-dialog')).toContainText('contract-m4.pdf', { timeout: 20_000 });
+    await win.getByTestId('compress-dialog').getByRole('button', { name: '关闭' }).click();
+
+    // 3. 切到「保护」标签，用 qpdf AES-256 加密，再直接在应用内打开并输入密码解锁
+    await win.getByTestId('ribbon-tab-protect').click();
+    await win.getByTestId('btn-encrypt-pdf').click();
+    await expect(win.getByTestId('protect-dialog-encrypt')).toContainText('只设权限密码时，文件内容并没有加密');
+    await win.getByTestId('input-open-password').fill('kaijuan-m4-pw');
+    await win.getByTestId('btn-submit-protect').click();
+    await expect(win.getByTestId('protect-dialog-encrypt')).toContainText('加密完成', { timeout: 20_000 });
+    await win.getByTestId('protect-dialog-encrypt').getByRole('button', { name: '打开新文件' }).click();
+
+    // 打开加密后的文件应出现密码框，输入正确密码后解锁并显示 3 页
+    await expect(win.getByText('文档受密码保护')).toBeVisible({ timeout: 15_000 });
+    await win.getByPlaceholder('输入打开密码').fill('kaijuan-m4-pw');
+    await win.getByRole('button', { name: '打开', exact: true }).click();
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 20_000 });
+
+    // 4. 对加密文件执行「去除密码」，打开去密码后的文件无需密码直接渲染 3 页
+    await win.getByTestId('btn-decrypt-pdf').click();
+    await expect(win.getByTestId('protect-dialog-decrypt')).toBeVisible();
+    await win.getByTestId('input-decrypt-password').fill('kaijuan-m4-pw');
+    await win.getByTestId('btn-submit-protect').click();
+    await expect(win.getByTestId('protect-dialog-decrypt')).toContainText('已去除密码', { timeout: 20_000 });
+    await win.getByTestId('protect-dialog-decrypt').getByRole('button', { name: '打开新文件' }).click();
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 20_000 });
   } finally {
     await cleanup();
     rmSync(workDir, { recursive: true, force: true });

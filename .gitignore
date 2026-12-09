@@ -5,4 +5,5 @@ release/
 __pycache__/
 .pytest_cache/
 test-results/
+vendor/qpdf/
 *.log

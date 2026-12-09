@@ -41,7 +41,9 @@ import { AnnotationsPanel } from './panels/AnnotationsPanel.tsx';
 import { OutlinePanel } from './panels/OutlinePanel.tsx';
 import { ThumbnailsPanel } from './panels/ThumbnailsPanel.tsx';
 import { PageNumberDialog } from './PageNumberDialog.tsx';
+import { PdfToImagesDialog } from './PdfToImagesDialog.tsx';
 import { PrintDialog } from './PrintDialog.tsx';
+import { ProtectDialog } from './ProtectDialog.tsx';
 import { SearchBar } from './SearchBar.tsx';
 import { SIGNATURE_SUBJECT } from './signature-flatten-plugin.ts';
 import { SignatureDialog } from './SignatureDialog.tsx';
@@ -555,12 +557,86 @@ function PageRibbonContent({ onSave }: { onSave(): void }): React.JSX.Element {
   );
 }
 
+function ConvertRibbonContent(): React.JSX.Element {
+  const doc = useDocument();
+  const ready = doc.status === 'ready';
+  const activeTab = useShellStore((s) => s.tabs.find((t) => t.id === s.activeTabId));
+  const setPdfToImagesOpen = useShellStore((s) => s.setPdfToImagesOpen);
+  const setImagesToPdfOpen = useShellStore((s) => s.setImagesToPdfOpen);
+  const setCompressTarget = useShellStore((s) => s.setCompressTarget);
+
+  return (
+    <div className="flex items-center">
+      <RibbonGroup label="格式转换">
+        <RibbonBtn
+          label="PDF 转图片"
+          testId="btn-pdf-to-images"
+          title="将页面导出为 PNG / JPG 图片（72 / 150 / 300 DPI）"
+          disabled={!ready}
+          onClick={() => setPdfToImagesOpen(true)}
+        />
+        <RibbonBtn
+          label="图片转 PDF"
+          testId="btn-ribbon-images-to-pdf"
+          title="将多张图片合成为新 PDF（支持 JPG / PNG / WebP / TIFF，不支持 HEIC）"
+          onClick={() => setImagesToPdfOpen(true)}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="体积优化">
+        <RibbonBtn
+          label="压缩当前文档"
+          testId="btn-compress-current"
+          title="按轻度 / 中度 / 强力三档缩小文件体积，保留原文件"
+          disabled={!ready || activeTab === undefined}
+          onClick={() => {
+            if (activeTab !== undefined) setCompressTarget(activeTab.path);
+          }}
+        />
+      </RibbonGroup>
+    </div>
+  );
+}
+
+function ProtectRibbonContent(): React.JSX.Element {
+  const doc = useDocument();
+  const ready = doc.status === 'ready';
+  const setProtectDialogMode = useShellStore((s) => s.setProtectDialogMode);
+
+  return (
+    <div className="flex items-center">
+      <RibbonGroup label="密码与权限（qpdf）">
+        <RibbonBtn
+          label="加密 PDF"
+          testId="btn-encrypt-pdf"
+          title="设置打开密码与权限密码（默认 AES-256，可选 AES-128 兼容模式）"
+          disabled={!ready}
+          onClick={() => setProtectDialogMode('encrypt')}
+        />
+        <RibbonBtn
+          label="去除密码"
+          testId="btn-decrypt-pdf"
+          title="输入正确密码生成无密码副本（不做密码破解）"
+          disabled={!ready}
+          onClick={() => setProtectDialogMode('decrypt')}
+        />
+      </RibbonGroup>
+    </div>
+  );
+}
+
 function PdfRibbonContent({ tabId, onOpenFile, onSave, onSaveAs }: RibbonContentProps): React.JSX.Element {
   if (tabId === 'annotate') {
     return <AnnotateRibbonContent onSave={onSave} />;
   }
   if (tabId === 'page') {
     return <PageRibbonContent onSave={onSave} />;
+  }
+  if (tabId === 'convert') {
+    return <ConvertRibbonContent />;
+  }
+  if (tabId === 'protect') {
+    return <ProtectRibbonContent />;
   }
   return <HomeRibbonContent onOpenFile={onOpenFile} onSave={onSave} onSaveAs={onSaveAs} />;
 }
@@ -883,6 +959,8 @@ function PdfDocumentView({
           <SignatureDialog />
           <WatermarkDialog docId={docId} onReplaceDocumentBytes={onReplaceDocumentBytes} />
           <PageNumberDialog docId={docId} onReplaceDocumentBytes={onReplaceDocumentBytes} />
+          <PdfToImagesDialog docPath={path} />
+          <ProtectDialog docPath={path} onOpenPath={onOpenPath} />
         </DocumentGate>
       </div>
     </DocumentScope>
@@ -896,6 +974,8 @@ export const pdfModule: DocumentModule = {
     { id: 'home', label: '开始' },
     { id: 'annotate', label: '批注' },
     { id: 'page', label: '页面' },
+    { id: 'convert', label: '转换' },
+    { id: 'protect', label: '保护' },
   ],
   DocumentView: PdfDocumentView,
   RibbonContent: PdfRibbonContent,

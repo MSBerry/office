@@ -1,17 +1,28 @@
 // 任务进程。跑在 Electron 的 utilityProcess 里：有 Node API，没有 DOM，崩了只死自己。
-// M2 承载 PDF 合并与拆分（设计 §7.2、§8）：全程可取消，取消或失败时清理半成品。
+// M2 合并/拆分 + M4 PDF 转图片 / 图片转 PDF / 压缩 / qpdf 加密与去密码（设计 §7.2、§7.4、§7.5、§8）。
+// 全程回报进度、随时可取消，取消或失败时清理全部半成品；绝不覆盖源文件。
 import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { localEngine } from '@embedpdf/engine';
+import sharp from 'sharp';
 import { atomicWriteFile } from '../main/atomic-write.ts';
+import { imagesToPdfBytes } from '../main/images-to-pdf.ts';
 import { defaultDerivedPath, uniqueOutputPath } from '../main/output-path.ts';
+import { COMPRESS_PRESETS, compressPdfBytes } from '../main/pdf-compress.ts';
+import { decryptPdfWithQpdf, encryptPdfWithQpdf } from '../main/qpdf.ts';
 import type {
+  CompressItemResult,
+  CompressRequest,
+  DecryptRequest,
+  EncryptRequest,
+  ImagesToPdfRequest,
   JobChildMessage,
   JobParentMessage,
   JobRequest,
   JobResult,
   MergeRequest,
+  PdfToImagesRequest,
   SplitRequest,
 } from '../shared/jobs.ts';
 import { parsePageRange } from '../shared/page-range.ts';
@@ -25,10 +36,6 @@ class CancelledError extends Error {
   }
 }
 
-/**
- * 回退字体的位置。打包后由 electron-builder 的 extraResources 放到 resources/fonts/ 下；
- * 开发时直接从 node_modules 读。
- */
 function notoSansScPath(): string {
   return process.env.KAIJUAN_FONT_DIR !== undefined
     ? join(process.env.KAIJUAN_FONT_DIR, 'NotoSansHans-Regular.otf')
@@ -67,6 +74,21 @@ function cleanupFiles(paths: Iterable<string>): void {
   }
 }
 
+function samePath(a: string, b: string): boolean {
+  try {
+    return realpathSync.native(a).toLowerCase() === realpathSync.native(b).toLowerCase();
+  } catch {
+    return resolve(a).toLowerCase() === resolve(b).toLowerCase();
+  }
+}
+
+function safeNonOverwritingPath(sourcePaths: readonly string[], requested: string, operation: string): string {
+  if (sourcePaths.some((s) => samePath(s, requested))) {
+    return defaultDerivedPath(requested, operation);
+  }
+  return requested;
+}
+
 async function smoke(): Promise<JobResult> {
   const t0 = performance.now();
   const font = await readFile(notoSansScPath());
@@ -93,24 +115,16 @@ async function smoke(): Promise<JobResult> {
   };
 }
 
-function samePath(a: string, b: string): boolean {
-  try {
-    return realpathSync.native(a).toLowerCase() === realpathSync.native(b).toLowerCase();
-  } catch {
-    return resolve(a).toLowerCase() === resolve(b).toLowerCase();
-  }
-}
-
 async function runMerge(req: MergeRequest, isCancelled: () => boolean): Promise<JobResult> {
   if (req.inputs.length === 0) {
     return { ok: false, error: '请至少选择一个 PDF 文件' };
   }
 
-  // 设计 §6：输出绝不覆盖任何源文件；若冲突则自动改用派生路径
-  let outputPath = req.outputPath;
-  if (req.inputs.some((item) => samePath(item.path, outputPath))) {
-    outputPath = defaultDerivedPath(outputPath, '合并');
-  }
+  const outputPath = safeNonOverwritingPath(
+    req.inputs.map((i) => i.path),
+    req.outputPath,
+    '合并',
+  );
 
   const engine = await createJobEngine();
   const written: string[] = [];
@@ -302,25 +316,334 @@ async function runSplit(req: SplitRequest, isCancelled: () => boolean): Promise<
   }
 }
 
-let cancelled = false;
+async function runPdfToImages(req: PdfToImagesRequest, isCancelled: () => boolean): Promise<JobResult> {
+  const engine = await createJobEngine();
+  const written: string[] = [];
+  let srcDoc: Awaited<ReturnType<typeof engine.open>> | undefined;
+
+  const ensureNotCancelled = (): void => {
+    if (isCancelled()) throw new CancelledError();
+  };
+
+  try {
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 5, message: '正在读取 PDF 文档…' },
+    });
+    const rawBytes = new Uint8Array(await readFile(req.sourcePath));
+    ensureNotCancelled();
+
+    srcDoc = await engine.open({ kind: 'bytes', bytes: rawBytes }, { scope: ['*'] });
+    const { pages, pageCount } = await srcDoc.pages.list();
+
+    let targetPages: number[];
+    const spec = req.pageRange?.trim() ?? '';
+    if (spec === '') {
+      targetPages = Array.from({ length: pageCount }, (_, i) => i + 1);
+    } else {
+      const parsed = parsePageRange(spec, pageCount);
+      if (!parsed.ok) throw new Error(parsed.error);
+      targetPages = parsed.pages;
+    }
+
+    const base = basename(req.sourcePath, extname(req.sourcePath) || '.pdf');
+    const ext = req.format === 'jpeg' ? '.jpg' : '.png';
+    const scale = req.dpi / 72;
+    const total = targetPages.length;
+
+    for (let i = 0; i < total; i++) {
+      ensureNotCancelled();
+      const pageNum = targetPages[i]!;
+      const pageInfo = pages[pageNum - 1]!;
+      const rendered = await srcDoc.page(pageInfo.ref).render.image({
+        viewport: { kind: 'scale', scale },
+        format: 'png',
+      });
+      ensureNotCancelled();
+      if (rendered.source.kind !== 'bytes') {
+        throw new Error(`渲染第 ${pageNum} 页未返回图像字节`);
+      }
+
+      const outBytes: Uint8Array =
+        req.format === 'jpeg'
+          ? new Uint8Array(await sharp(rendered.source.bytes).jpeg({ quality: 92, mozjpeg: true }).toBuffer())
+          : rendered.source.bytes;
+
+      const numLabel = String(pageNum).padStart(Math.max(3, String(pageCount).length), '0');
+      const outPath = uniqueOutputPath(req.outputDir, `${base}_${numLabel}`, ext);
+      post({ type: 'partial-file', path: outPath });
+      written.push(outPath);
+
+      const writeRes = atomicWriteFile(outPath, outBytes, { force: true });
+      if (!writeRes.ok) {
+        throw new Error(`写入图片失败：${outPath}`);
+      }
+      ensureNotCancelled();
+
+      post({
+        type: 'progress',
+        progress: {
+          jobId: req.jobId,
+          percent: Math.round(((i + 1) / total) * 100),
+          message: `已导出第 ${i + 1} / ${total} 张图片`,
+        },
+      });
+    }
+
+    return { ok: true, kind: 'pdf-to-images', outputPaths: written };
+  } catch (err) {
+    cleanupFiles(written);
+    if (err instanceof CancelledError) {
+      return { ok: false, cancelled: true, error: '转换已取消' };
+    }
+    throw err;
+  } finally {
+    if (srcDoc !== undefined) {
+      try {
+        await srcDoc.close();
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      await engine.destroy();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function runImagesToPdf(req: ImagesToPdfRequest, isCancelled: () => boolean): Promise<JobResult> {
+  const written: string[] = [];
+  const outputPath = safeNonOverwritingPath(req.imagePaths, req.outputPath, '转PDF');
+
+  try {
+    const pdfBytes = await imagesToPdfBytes(
+      req.imagePaths,
+      { pageSize: req.pageSize, marginMm: req.marginMm },
+      {
+        isCancelled,
+        onProgress: (index, total) => {
+          post({
+            type: 'progress',
+            progress: {
+              jobId: req.jobId,
+              percent: Math.round(((index + 1) / total) * 90),
+              message: `正在合成第 ${index + 1} / ${total} 张图片…`,
+            },
+          });
+        },
+      },
+    );
+    if (isCancelled()) throw new CancelledError();
+
+    post({ type: 'partial-file', path: outputPath });
+    written.push(outputPath);
+    const writeRes = atomicWriteFile(outputPath, pdfBytes, { force: true });
+    if (!writeRes.ok) {
+      throw new Error(writeRes.reason === 'locked' ? `目标文件被占用：${outputPath}` : `写入失败：${writeRes.reason}`);
+    }
+    if (isCancelled()) throw new CancelledError();
+
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 100, message: '合成完成' },
+    });
+
+    return {
+      ok: true,
+      kind: 'images-to-pdf',
+      outputPath,
+      pageCount: req.imagePaths.length,
+      bytes: pdfBytes.byteLength,
+    };
+  } catch (err) {
+    cleanupFiles(written);
+    if (err instanceof CancelledError || (err instanceof Error && err.message === 'CANCELLED')) {
+      return { ok: false, cancelled: true, error: '图片转 PDF 已取消' };
+    }
+    throw err;
+  }
+}
+
+async function runCompress(req: CompressRequest, isCancelled: () => boolean): Promise<JobResult> {
+  if (req.inputs.length === 0) return { ok: false, error: '请至少选择一个 PDF 文件' };
+  const level = COMPRESS_PRESETS[req.preset] ?? COMPRESS_PRESETS.medium;
+  const written: string[] = [];
+  const items: CompressItemResult[] = [];
+  const total = req.inputs.length;
+
+  try {
+    for (let i = 0; i < total; i++) {
+      if (isCancelled()) throw new CancelledError();
+      const inputPath = req.inputs[i]!;
+      const name = basename(inputPath);
+      post({
+        type: 'progress',
+        progress: {
+          jobId: req.jobId,
+          percent: Math.round((i / total) * 100),
+          message: `正在压缩（${i + 1} / ${total}）：${name}`,
+        },
+      });
+
+      const srcBytes = new Uint8Array(await readFile(inputPath));
+      if (isCancelled()) throw new CancelledError();
+
+      const res = await compressPdfBytes(srcBytes, level, {
+        isCancelled,
+        onProgress: (subPct) => {
+          const overall = Math.round(((i + subPct / 100) / total) * 100);
+          post({
+            type: 'progress',
+            progress: {
+              jobId: req.jobId,
+              percent: Math.min(99, overall),
+              message: `正在压缩（${i + 1} / ${total}）：${name}`,
+            },
+          });
+        },
+      });
+      if (isCancelled()) throw new CancelledError();
+
+      if (!res.worthWriting) {
+        items.push({
+          inputPath,
+          skipped: true,
+          reason: '这个文件已经没什么可压的',
+          beforeBytes: res.beforeBytes,
+          afterBytes: res.afterBytes,
+        });
+        continue;
+      }
+
+      const outPath = defaultDerivedPath(inputPath, '压缩');
+      post({ type: 'partial-file', path: outPath });
+      written.push(outPath);
+      const writeRes = atomicWriteFile(outPath, res.out, { force: true });
+      if (!writeRes.ok) {
+        throw new Error(`写入压缩结果失败：${outPath}`);
+      }
+      if (isCancelled()) throw new CancelledError();
+
+      items.push({
+        inputPath,
+        outputPath: outPath,
+        skipped: false,
+        beforeBytes: res.beforeBytes,
+        afterBytes: res.afterBytes,
+      });
+    }
+
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 100, message: '压缩完成' },
+    });
+    return { ok: true, kind: 'compress', items };
+  } catch (err) {
+    cleanupFiles(written);
+    if (err instanceof CancelledError || (err instanceof Error && err.message === 'CANCELLED')) {
+      return { ok: false, cancelled: true, error: '压缩已取消' };
+    }
+    throw err;
+  }
+}
+
+async function runEncrypt(req: EncryptRequest, signal: AbortSignal): Promise<JobResult> {
+  const outputPath = safeNonOverwritingPath([req.sourcePath], req.outputPath, '加密');
+  const written: string[] = [outputPath];
+  post({ type: 'partial-file', path: outputPath });
+  post({
+    type: 'progress',
+    progress: { jobId: req.jobId, percent: 25, message: '正在使用 qpdf 加密文档…' },
+  });
+
+  try {
+    await encryptPdfWithQpdf(
+      req.sourcePath,
+      outputPath,
+      {
+        openPassword: req.openPassword,
+        ownerPassword: req.ownerPassword,
+        compatOldReaders: req.compatOldReaders,
+        forbidPrint: req.forbidPrint,
+        forbidCopy: req.forbidCopy,
+        forbidModify: req.forbidModify,
+      },
+      signal,
+    );
+    if (signal.aborted) throw new CancelledError();
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 100, message: '加密完成' },
+    });
+    return { ok: true, kind: 'encrypt', outputPath };
+  } catch (err) {
+    cleanupFiles(written);
+    if (err instanceof CancelledError || signal.aborted || (err instanceof Error && err.message === 'CANCELLED')) {
+      return { ok: false, cancelled: true, error: '加密已取消' };
+    }
+    throw err;
+  }
+}
+
+async function runDecrypt(req: DecryptRequest, signal: AbortSignal): Promise<JobResult> {
+  const outputPath = safeNonOverwritingPath([req.sourcePath], req.outputPath, '去密码');
+  const written: string[] = [outputPath];
+  post({ type: 'partial-file', path: outputPath });
+  post({
+    type: 'progress',
+    progress: { jobId: req.jobId, percent: 25, message: '正在验证密码并解除保护…' },
+  });
+
+  try {
+    await decryptPdfWithQpdf(req.sourcePath, outputPath, req.password, signal);
+    if (signal.aborted) throw new CancelledError();
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 100, message: '已去除密码' },
+    });
+    return { ok: true, kind: 'decrypt', outputPath };
+  } catch (err) {
+    cleanupFiles(written);
+    if (err instanceof CancelledError || signal.aborted || (err instanceof Error && err.message === 'CANCELLED')) {
+      return { ok: false, cancelled: true, error: '去密码已取消' };
+    }
+    throw err;
+  }
+}
+
+const abortController = new AbortController();
 
 process.parentPort.on('message', (event) => {
   const data = event.data as JobParentMessage | JobRequest;
   if ('type' in data && data.type === 'cancel') {
-    cancelled = true;
+    abortController.abort();
     return;
   }
 
   const request: JobRequest = 'type' in data && data.type === 'start' ? data.request : (data as JobRequest);
+  const isCancelled = (): boolean => abortController.signal.aborted;
+
   void (async () => {
     try {
       let result: JobResult;
       if (request.kind === 'smoke') {
         result = await smoke();
       } else if (request.kind === 'merge') {
-        result = await runMerge(request, () => cancelled);
+        result = await runMerge(request, isCancelled);
       } else if (request.kind === 'split') {
-        result = await runSplit(request, () => cancelled);
+        result = await runSplit(request, isCancelled);
+      } else if (request.kind === 'pdf-to-images') {
+        result = await runPdfToImages(request, isCancelled);
+      } else if (request.kind === 'images-to-pdf') {
+        result = await runImagesToPdf(request, isCancelled);
+      } else if (request.kind === 'compress') {
+        result = await runCompress(request, isCancelled);
+      } else if (request.kind === 'encrypt') {
+        result = await runEncrypt(request, abortController.signal);
+      } else if (request.kind === 'decrypt') {
+        result = await runDecrypt(request, abortController.signal);
       } else {
         throw new Error(`未知任务类型 ${String((request as { kind?: unknown }).kind)}`);
       }
@@ -330,7 +653,7 @@ process.parentPort.on('message', (event) => {
         type: 'result',
         result: {
           ok: false,
-          error: err instanceof Error ? (err.message || err.stack || '任务执行失败') : String(err),
+          error: err instanceof Error ? (err.message || '任务执行失败') : String(err),
         },
       });
     }

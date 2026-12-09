@@ -9,7 +9,9 @@ import { pdfModule } from '@renderer/modules/pdf/PdfModule.tsx';
 import { createPdfPlugins } from '@renderer/modules/pdf/plugins.ts';
 import { SignatureFlattenToken } from '@renderer/modules/pdf/signature-flatten-plugin.ts';
 import { AboutDialog } from './AboutDialog.tsx';
+import { CompressDialog } from './CompressDialog.tsx';
 import { HomePage } from './HomePage.tsx';
+import { ImagesToPdfDialog } from './ImagesToPdfDialog.tsx';
 import { MergeDialog } from './MergeDialog.tsx';
 import type { DocumentModule } from './module.ts';
 import { Ribbon } from './Ribbon.tsx';
@@ -699,6 +701,8 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       <StatusBar module={activeModule} />
       <AboutDialog />
       <MergeDialog onOpenPath={(p) => void openPath(p)} />
+      <ImagesToPdfDialog onOpenPath={(p) => void openPath(p)} />
+      <CompressDialog onOpenPath={(p) => void openPath(p)} />
       <SaveChoiceDialog dialog={saveDialog} />
       <QuitChecklistDialog state={quitState} />
     </div>

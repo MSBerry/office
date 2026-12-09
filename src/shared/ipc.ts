@@ -28,6 +28,7 @@ export const CH = {
   dialogSaveFile: 'dialog:saveFile',
   dialogOpenDirectory: 'dialog:openDirectory',
   dialogOpenImage: 'dialog:openImage',
+  dialogOpenImages: 'dialog:openImages',
   fileAuthorize: 'file:authorize',
   fileRevoke: 'file:revoke',
   fileSave: 'file:save',
@@ -184,6 +185,7 @@ export interface KaijuanApi {
     saveFile(defaultPath?: string, title?: string): Promise<string | undefined>;
     openDirectory(defaultPath?: string, title?: string): Promise<string | undefined>;
     openImage(title?: string): Promise<string | undefined>;
+    openImages(title?: string): Promise<string[]>;
   };
   files: {
     authorize(path: string): Promise<AuthorizedFile>;
