@@ -339,6 +339,7 @@ export function registerIpc(deps: IpcDeps): void {
     'compress',
     'encrypt',
     'decrypt',
+    'ocr',
   ]);
 
   ipcMain.handle(CH.jobsRun, async (_e, request: unknown): Promise<JobResult> => {

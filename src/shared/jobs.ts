@@ -77,6 +77,15 @@ export interface DecryptRequest {
   password: string;
 }
 
+export interface OcrRequest {
+  kind: 'ocr';
+  jobId: string;
+  sourcePath: string;
+  outputPath: string;
+  pageRange?: string;
+  skipPagesWithText: boolean;
+}
+
 export type JobRequest =
   | SmokeRequest
   | MergeRequest
@@ -85,7 +94,8 @@ export type JobRequest =
   | ImagesToPdfRequest
   | CompressRequest
   | EncryptRequest
-  | DecryptRequest;
+  | DecryptRequest
+  | OcrRequest;
 
 export interface JobProgress {
   jobId: string;
@@ -157,6 +167,18 @@ export interface DecryptOk {
   outputPath: string;
 }
 
+export interface OcrOk {
+  ok: true;
+  kind: 'ocr';
+  outputPath?: string;
+  recognizedPages: number;
+  skippedPages: number;
+  totalChars: number;
+  beforeBytes: number;
+  afterBytes: number;
+  noWorkReason?: string;
+}
+
 export interface JobFailed {
   ok: false;
   cancelled?: boolean;
@@ -172,6 +194,7 @@ export type JobResult =
   | CompressOk
   | EncryptOk
   | DecryptOk
+  | OcrOk
   | JobFailed;
 
 /** 主进程 ↔ 任务进程内部通信信封。 */

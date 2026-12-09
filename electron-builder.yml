@@ -18,17 +18,27 @@ files:
   - '!{tsconfig.node.json,tsconfig.web.json,pytest.ini}'
   - '!{.editorconfig,.gitignore,.npmrc,dev-app-update.yml}'
   - '!**/*.map'
+  # 设计 §7.5：onnxruntime-node 只打包 Windows x64 的原生库，裁掉 macOS / Linux / win32-arm64（省 ~238 MB 未压缩）
+  - '!node_modules/onnxruntime-node/bin/napi-v6/darwin/**'
+  - '!node_modules/onnxruntime-node/bin/napi-v6/linux/**'
+  - '!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**'
 
-# 回退字体与 qpdf 单独放到 resources/：任务进程和渲染进程按对应环境变量找它们。
+# 回退字体、qpdf 与离线 OCR 模型放到 resources/：任务进程按环境变量直接读取。
 extraResources:
   - from: node_modules/@embedpdf/fonts-sc/fonts/NotoSansHans-Regular.otf
     to: fonts/NotoSansHans-Regular.otf
   - from: vendor/qpdf
     to: qpdf
+  - from: vendor/ocr
+    to: ocr
   - from: THIRD_PARTY_NOTICES.md
     to: THIRD_PARTY_NOTICES.md
 
 asar: true
+asarUnpack:
+  - 'node_modules/onnxruntime-node/bin/napi-v6/win32/x64/**'
+  - 'node_modules/@img/sharp-win32-x64/**'
+  - 'node_modules/@img/sharp-libvips-win32-x64/**'
 
 win:
   target:

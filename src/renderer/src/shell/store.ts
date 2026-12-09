@@ -33,6 +33,7 @@ export interface ShellState {
   /** null 关闭；'batch' 首页批量压缩；文件路径字符串表示压缩当前文档。 */
   compressTarget: string | null;
   protectDialogMode: 'encrypt' | 'decrypt' | null;
+  ocrOpen: boolean;
   aboutOpen: boolean;
   noticeBanner: string | null;
   toastError: string | null;
@@ -67,6 +68,7 @@ export interface ShellState {
   setImagesToPdfOpen(open: boolean): void;
   setCompressTarget(target: string | null): void;
   setProtectDialogMode(mode: 'encrypt' | 'decrypt' | null): void;
+  setOcrOpen(open: boolean): void;
   setAboutOpen(open: boolean): void;
   dismissNotice(): void;
   setToastError(message: string | null): void;
@@ -94,6 +96,7 @@ export const useShellStore = create<ShellState>((set, get) => ({
   imagesToPdfOpen: false,
   compressTarget: null,
   protectDialogMode: null,
+  ocrOpen: false,
   aboutOpen: false,
   noticeBanner: null,
   toastError: null,
@@ -221,6 +224,7 @@ export const useShellStore = create<ShellState>((set, get) => ({
   setImagesToPdfOpen: (imagesToPdfOpen) => set({ imagesToPdfOpen }),
   setCompressTarget: (compressTarget) => set({ compressTarget }),
   setProtectDialogMode: (protectDialogMode) => set({ protectDialogMode }),
+  setOcrOpen: (ocrOpen) => set({ ocrOpen }),
   setAboutOpen: (aboutOpen) => set({ aboutOpen }),
   dismissNotice: () => set({ noticeBanner: null }),
   setToastError: (toastError) => set({ toastError }),

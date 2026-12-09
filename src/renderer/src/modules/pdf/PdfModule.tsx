@@ -40,6 +40,7 @@ import { useShellStore } from '@renderer/shell/store.ts';
 import { AnnotationsPanel } from './panels/AnnotationsPanel.tsx';
 import { OutlinePanel } from './panels/OutlinePanel.tsx';
 import { ThumbnailsPanel } from './panels/ThumbnailsPanel.tsx';
+import { OcrDialog } from './OcrDialog.tsx';
 import { PageNumberDialog } from './PageNumberDialog.tsx';
 import { PdfToImagesDialog } from './PdfToImagesDialog.tsx';
 import { PrintDialog } from './PrintDialog.tsx';
@@ -564,6 +565,7 @@ function ConvertRibbonContent(): React.JSX.Element {
   const setPdfToImagesOpen = useShellStore((s) => s.setPdfToImagesOpen);
   const setImagesToPdfOpen = useShellStore((s) => s.setImagesToPdfOpen);
   const setCompressTarget = useShellStore((s) => s.setCompressTarget);
+  const setOcrOpen = useShellStore((s) => s.setOcrOpen);
 
   return (
     <div className="flex items-center">
@@ -580,6 +582,16 @@ function ConvertRibbonContent(): React.JSX.Element {
           testId="btn-ribbon-images-to-pdf"
           title="将多张图片合成为新 PDF（支持 JPG / PNG / WebP / TIFF，不支持 HEIC）"
           onClick={() => setImagesToPdfOpen(true)}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="智能识别">
+        <RibbonBtn
+          label="OCR 文字识别"
+          testId="btn-open-ocr"
+          title="离线识别扫描件中英文并写入隐形文字层（可搜索、可复制）"
+          disabled={!ready}
+          onClick={() => setOcrOpen(true)}
         />
       </RibbonGroup>
 
@@ -961,6 +973,7 @@ function PdfDocumentView({
           <PageNumberDialog docId={docId} onReplaceDocumentBytes={onReplaceDocumentBytes} />
           <PdfToImagesDialog docPath={path} />
           <ProtectDialog docPath={path} onOpenPath={onOpenPath} />
+          <OcrDialog docPath={path} onOpenPath={onOpenPath} />
         </DocumentGate>
       </div>
     </DocumentScope>

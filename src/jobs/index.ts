@@ -8,6 +8,8 @@ import { localEngine } from '@embedpdf/engine';
 import sharp from 'sharp';
 import { atomicWriteFile } from '../main/atomic-write.ts';
 import { imagesToPdfBytes } from '../main/images-to-pdf.ts';
+import { OfflineOcrRunner, pageHasEmbeddedText } from '../main/ocr-engine.ts';
+import { embedInvisibleOcrLayer, type PageOcrLayer } from '../main/ocr-text-layer.ts';
 import { defaultDerivedPath, uniqueOutputPath } from '../main/output-path.ts';
 import { COMPRESS_PRESETS, compressPdfBytes } from '../main/pdf-compress.ts';
 import { decryptPdfWithQpdf, encryptPdfWithQpdf } from '../main/qpdf.ts';
@@ -22,6 +24,7 @@ import type {
   JobRequest,
   JobResult,
   MergeRequest,
+  OcrRequest,
   PdfToImagesRequest,
   SplitRequest,
 } from '../shared/jobs.ts';
@@ -613,6 +616,170 @@ async function runDecrypt(req: DecryptRequest, signal: AbortSignal): Promise<Job
   }
 }
 
+async function runOcr(req: OcrRequest, isCancelled: () => boolean): Promise<JobResult> {
+  const outputPath = safeNonOverwritingPath([req.sourcePath], req.outputPath, 'OCR');
+  const written: string[] = [];
+  const engine = await createJobEngine();
+  const ocr = new OfflineOcrRunner();
+  let srcDoc: Awaited<ReturnType<typeof engine.open>> | undefined;
+
+  const ensureNotCancelled = (): void => {
+    if (isCancelled()) throw new CancelledError();
+  };
+
+  try {
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 2, message: '正在检查文档页面文字层…' },
+    });
+    const rawBytes = new Uint8Array(await readFile(req.sourcePath));
+    ensureNotCancelled();
+
+    srcDoc = await engine.open({ kind: 'bytes', bytes: rawBytes }, { scope: ['*'] });
+    const { pages, pageCount } = await srcDoc.pages.list();
+
+    let targetPages: number[];
+    const spec = req.pageRange?.trim() ?? '';
+    if (spec === '') {
+      targetPages = Array.from({ length: pageCount }, (_, i) => i + 1);
+    } else {
+      const parsed = parsePageRange(spec, pageCount);
+      if (!parsed.ok) throw new Error(parsed.error);
+      targetPages = parsed.pages;
+    }
+
+    const pagesToOcr: number[] = [];
+    let skippedPages = 0;
+
+    for (const pageNum of targetPages) {
+      ensureNotCancelled();
+      if (req.skipPagesWithText) {
+        const txt = await srcDoc.page(pages[pageNum - 1]!.ref).text.get();
+        if (pageHasEmbeddedText(txt.text)) {
+          skippedPages++;
+          continue;
+        }
+      }
+      pagesToOcr.push(pageNum);
+    }
+
+    if (pagesToOcr.length === 0) {
+      return {
+        ok: true,
+        kind: 'ocr',
+        recognizedPages: 0,
+        skippedPages,
+        totalChars: 0,
+        beforeBytes: rawBytes.byteLength,
+        afterBytes: rawBytes.byteLength,
+        noWorkReason: '所选页面均已有可搜索文字，无需 OCR 识别。',
+      };
+    }
+
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 8, message: '正在加载内置离线 OCR 模型（PP-OCRv6 small）…' },
+    });
+    await ocr.init();
+    ensureNotCancelled();
+
+    const layers: PageOcrLayer[] = [];
+    let totalChars = 0;
+    const scale300 = 300 / 72;
+
+    for (let i = 0; i < pagesToOcr.length; i++) {
+      ensureNotCancelled();
+      const pageNum = pagesToOcr[i]!;
+      post({
+        type: 'progress',
+        progress: {
+          jobId: req.jobId,
+          percent: Math.round(10 + (i / pagesToOcr.length) * 80),
+          message: `正在按 300 DPI 识别第 ${pageNum} 页（${i + 1} / ${pagesToOcr.length}）…`,
+        },
+      });
+
+      const rendered = await srcDoc.page(pages[pageNum - 1]!.ref).render.image({
+        viewport: { kind: 'scale', scale: scale300 },
+        format: 'png',
+      });
+      ensureNotCancelled();
+      if (rendered.source.kind !== 'bytes') {
+        throw new Error(`渲染第 ${pageNum} 页未返回图像字节`);
+      }
+      const pngBytes = rendered.source.bytes;
+      const meta = await sharp(pngBytes).metadata();
+      const imgW = meta.width ?? 0;
+      const imgH = meta.height ?? 0;
+      if (imgW <= 0 || imgH <= 0) continue;
+
+      const items = await ocr.recognizePng(pngBytes);
+      ensureNotCancelled();
+
+      for (const item of items) {
+        totalChars += item.text.length;
+      }
+      layers.push({
+        pageIndex: pageNum - 1,
+        imageWidth: imgW,
+        imageHeight: imgH,
+        items,
+      });
+    }
+
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 94, message: '正在写入无字形隐形文字层…' },
+    });
+    const outBytes = await embedInvisibleOcrLayer(rawBytes, layers);
+    ensureNotCancelled();
+
+    post({ type: 'partial-file', path: outputPath });
+    written.push(outputPath);
+    const writeRes = atomicWriteFile(outputPath, outBytes, { force: true });
+    if (!writeRes.ok) {
+      throw new Error(writeRes.reason === 'locked' ? `目标文件被占用：${outputPath}` : `写入失败：${writeRes.reason}`);
+    }
+    ensureNotCancelled();
+
+    post({
+      type: 'progress',
+      progress: { jobId: req.jobId, percent: 100, message: 'OCR 识别完成' },
+    });
+
+    return {
+      ok: true,
+      kind: 'ocr',
+      outputPath,
+      recognizedPages: pagesToOcr.length,
+      skippedPages,
+      totalChars,
+      beforeBytes: rawBytes.byteLength,
+      afterBytes: outBytes.byteLength,
+    };
+  } catch (err) {
+    cleanupFiles(written);
+    if (err instanceof CancelledError) {
+      return { ok: false, cancelled: true, error: 'OCR 已取消' };
+    }
+    throw err;
+  } finally {
+    await ocr.destroy().catch(() => {});
+    if (srcDoc !== undefined) {
+      try {
+        await srcDoc.close();
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      await engine.destroy();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 const abortController = new AbortController();
 
 process.parentPort.on('message', (event) => {
@@ -644,6 +811,8 @@ process.parentPort.on('message', (event) => {
         result = await runEncrypt(request, abortController.signal);
       } else if (request.kind === 'decrypt') {
         result = await runDecrypt(request, abortController.signal);
+      } else if (request.kind === 'ocr') {
+        result = await runOcr(request, isCancelled);
       } else {
         throw new Error(`未知任务类型 ${String((request as { kind?: unknown }).kind)}`);
       }
