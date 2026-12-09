@@ -1,5 +1,5 @@
-// M1b 端到端冒烟：外壳窗口/首页/关于、打开 PDF、单标签功能区、目录跳转、Ctrl+F 搜索与关闭标签。
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+// M1b + M2 端到端冒烟：外壳窗口/首页/合并入口、阅读器基础操作、页面整理、撤销重做、原子保存、脏标签拦截与签名警告。
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
@@ -7,6 +7,7 @@ import { _electron as electron, expect, test } from '@playwright/test';
 const SAMPLES = process.env.KAIJUAN_SAMPLES ?? 'F:/tmp/kaijuan-samples';
 const ARXIV_PDF = join(SAMPLES, 'public', 'arxiv-attention.pdf');
 const CONTRACT_PDF = join(SAMPLES, 'wps', 'contract.pdf');
+const SIGNED_PDF = join(SAMPLES, 'generated', 'signed.pdf');
 
 async function launchIsolated(extraArgs: string[] = []) {
   const userDataDir = mkdtempSync(join(tmpdir(), 'kaijuan-e2e-'));
@@ -24,13 +25,14 @@ async function launchIsolated(extraArgs: string[] = []) {
   };
 }
 
-test('启动后首页出现，自绘的最大化按钮真的在管窗口，关于弹窗可读版本与许可声明', async () => {
+test('启动后首页出现含合并入口，自绘最大化按钮可控窗口，关于弹窗可读版本与许可声明', async () => {
   const { app, cleanup } = await launchIsolated();
   try {
     const win = await app.firstWindow();
 
     await expect(win.getByRole('heading', { name: '开卷办公' })).toBeVisible();
     await expect(win.getByRole('button', { name: '打开 PDF 文件' })).toBeVisible();
+    await expect(win.getByTestId('btn-open-merge')).toBeVisible();
 
     const isMaximized = (): Promise<boolean> =>
       app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isMaximized() ?? false);
@@ -52,7 +54,7 @@ test('启动后首页出现，自绘的最大化按钮真的在管窗口，关�
   }
 });
 
-test('打开 PDF 后仅显示「开始」功能区，支持目录跳转、Ctrl+F 搜索与关闭标签回首页', async () => {
+test('打开 PDF 后显示「开始」「页面」功能区，支持目录跳转、Ctrl+F 搜索与关闭标签回首页', async () => {
   if (!existsSync(ARXIV_PDF) || !existsSync(CONTRACT_PDF)) {
     console.warn(`[test:e2e] 跳过阅读器样本用例：样本目录不存在（${SAMPLES}）`);
     test.skip();
@@ -63,9 +65,9 @@ test('打开 PDF 后仅显示「开始」功能区，支持目录跳转、Ctrl+F
   try {
     const win = await app.firstWindow();
 
-    // 1. 等文档渲染完成并核对状态栏页数与单标签功能区（spec §2）
+    // 1. 等文档渲染完成并核对状态栏页数与功能区标签
     await expect(win.getByTestId('status-page')).toContainText('共 15 页', { timeout: 20_000 });
-    await expect(win.locator('[data-testid^="ribbon-tab-"]')).toHaveText(['开始']);
+    await expect(win.locator('[data-testid^="ribbon-tab-"]')).toHaveText(['开始', '页面']);
 
     // 2. 切到目录面板并点击书签跳转
     await win.locator('aside').getByRole('button', { name: '目录' }).click();
@@ -94,5 +96,103 @@ test('打开 PDF 后仅显示「开始」功能区，支持目录跳转、Ctrl+F
     await expect(win.getByText('arxiv-attention.pdf', { exact: true })).toBeVisible();
   } finally {
     await cleanup();
+  }
+});
+
+test('M2 页面整理、撤销重做、Ctrl+S 原子保存持久化、未保存关闭确认与后台拆分', async () => {
+  if (!existsSync(CONTRACT_PDF)) {
+    console.warn(`[test:e2e] 跳过 M2 页面整理用例：样本不存在（${CONTRACT_PDF}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-m2-e2e-'));
+  const workPdf = join(workDir, 'contract-edit.pdf');
+  copyFileSync(CONTRACT_PDF, workPdf);
+
+  const { app, cleanup } = await launchIsolated([workPdf]);
+  try {
+    const win = await app.firstWindow();
+
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 20_000 });
+    await win.getByTestId('ribbon-tab-page').click();
+
+    // 1. 插入空白页 → 页数变 4，标签出现未保存圆点 •
+    await win.getByTestId('btn-insert-blank').click();
+    await expect(win.getByTestId('status-page')).toContainText('共 4 页', { timeout: 10_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toBeVisible();
+
+    // 2. Ctrl+Z 撤销回原状 → 页数回 3，未保存圆点消失；Ctrl+Y 重做 → 页数变 4，圆点恢复
+    await win.keyboard.press('Control+z');
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 10_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+
+    await win.keyboard.press('Control+y');
+    await expect(win.getByTestId('status-page')).toContainText('共 4 页', { timeout: 10_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toBeVisible();
+
+    // 3. Ctrl+S 原子保存 → 成功提示出现，圆点消失
+    await win.keyboard.press('Control+s');
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+
+    // 4. 在弹窗里跑真实 utilityProcess 拆分（每 2 页一份 → 4 页拆成 2 份）
+    await win.getByTestId('btn-split-doc').click();
+    await expect(win.getByTestId('split-dialog')).toBeVisible();
+    await win.getByTestId('split-dialog').locator('input[type="number"]').fill('2');
+    await win.getByTestId('split-dialog').getByRole('button', { name: '开始拆分' }).click();
+    await expect(win.getByTestId('split-dialog')).toContainText('拆分完成，共生成 2 个文件', { timeout: 30_000 });
+    await win.getByTestId('split-dialog').getByRole('button', { name: '关闭' }).click();
+
+    const splitFiles = readdirSync(workDir).filter((f) => f.includes('_拆分_') && f.endsWith('.pdf'));
+    expect(splitFiles).toHaveLength(2);
+
+    // 5. 关闭已保存的标签应直接回到首页，重开后仍为 4 页
+    await win.keyboard.press('Control+w');
+    await expect(win.getByRole('heading', { name: '开卷办公' })).toBeVisible();
+    await win.getByText('contract-edit.pdf', { exact: true }).click();
+    await expect(win.getByTestId('status-page')).toContainText('共 4 页', { timeout: 20_000 });
+
+    // 6. 再做一次未保存修改后按 Ctrl+W，应弹出「关闭前是否保存改动？」对话框
+    await win.getByTestId('ribbon-tab-page').click();
+    await win.getByTestId('btn-insert-blank').click();
+    await expect(win.getByTestId('status-page')).toContainText('共 5 页', { timeout: 10_000 });
+    await win.keyboard.press('Control+w');
+    await expect(win.getByTestId('dialog-close-dirty')).toBeVisible();
+    await win.getByTestId('btn-close-discard').click();
+    await expect(win.getByRole('heading', { name: '开卷办公' })).toBeVisible();
+  } finally {
+    await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('M2 带数字签名 PDF 修改页面结构后保存前弹出签名失效警告', async () => {
+  if (!existsSync(SIGNED_PDF)) {
+    console.warn(`[test:e2e] 跳过签名警告用例：样本不存在（${SIGNED_PDF}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-m2-sig-'));
+  const workSigned = join(workDir, 'signed-copy.pdf');
+  copyFileSync(SIGNED_PDF, workSigned);
+
+  const { app, cleanup } = await launchIsolated([workSigned]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('status-page')).toContainText('共 ', { timeout: 20_000 });
+    await win.getByTestId('ribbon-tab-page').click();
+    await win.getByTestId('btn-rotate-cw').click();
+    await expect(win.getByTestId('tab-dirty-dot')).toBeVisible();
+
+    await win.keyboard.press('Control+s');
+    await expect(win.getByTestId('dialog-signature-warning')).toBeVisible({ timeout: 10_000 });
+    await win.getByTestId('dialog-signature-warning').getByRole('button', { name: '仍要覆盖保存' }).click();
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+  } finally {
+    await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
   }
 });
