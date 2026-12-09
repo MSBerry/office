@@ -1,12 +1,13 @@
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
-import { existsSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { CH } from '../shared/ipc.ts';
-import type { AppInfo, AuthorizedFile, RecentItem } from '../shared/ipc.ts';
+import type { AppInfo, AuthorizedFile, PrintImagesRequest, PrintResult, RecentItem } from '../shared/ipc.ts';
 import type { JobRequest, JobResult } from '../shared/jobs.ts';
 import type { AuthorizedFiles } from './authorized-files.ts';
 import { runJob } from './jobs.ts';
 import type { Logger } from './logger.ts';
+import { printRenderedImages } from './print.ts';
 import { FILE_SCHEME } from './protocol.ts';
 import { addRecent, removeRecent } from './recent.ts';
 import * as store from './store.ts';
@@ -27,8 +28,25 @@ export function noteOpened(path: string): void {
   store.update({ recent: addRecent(store.load().recent ?? [], path, Date.now()) });
 }
 
+function notoFontPath(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'fonts', 'NotoSansHans-Regular.otf')
+    : join(__dirname, '../../node_modules/@embedpdf/fonts-sc/fonts/NotoSansHans-Regular.otf');
+}
+
+function noticesPath(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'THIRD_PARTY_NOTICES.md')
+    : join(__dirname, '../../THIRD_PARTY_NOTICES.md');
+}
+
 export function registerIpc(deps: IpcDeps): void {
   const { files, log, logDir } = deps;
+
+  // 启动时即把回退字体加入白名单，避免渲染进程为拿字体另开专用通道
+  const fontRealPath = realpathSync.native(notoFontPath());
+  const fontToken = files.authorize(fontRealPath);
+  const fontUrl = `${FILE_SCHEME}://${fontToken}`;
 
   ipcMain.on(CH.windowMinimize, () => deps.window()?.minimize());
   ipcMain.on(CH.windowMaximizeToggle, () => {
@@ -45,7 +63,16 @@ export function registerIpc(deps: IpcDeps): void {
     userData: app.getPath('userData'),
     logDir,
     packaged: app.isPackaged,
+    fontUrl,
   }));
+
+  ipcMain.handle(CH.appNotices, (): string => {
+    try {
+      return readFileSync(noticesPath(), 'utf8');
+    } catch {
+      return '未找到 THIRD_PARTY_NOTICES.md。';
+    }
+  });
 
   ipcMain.handle(CH.dialogOpenFile, async (): Promise<string | undefined> => {
     const result = await dialog.showOpenDialog({
@@ -59,10 +86,24 @@ export function registerIpc(deps: IpcDeps): void {
     if (typeof path !== 'string' || path === '') throw new Error('授权需要一个文件路径');
     // 先解成绝对真实路径（解符号链接）再入表，免得同一文件有多种写法
     const real = realpathSync.native(path);
+    const stat = statSync(real);
     const token = files.authorize(real);
     noteOpened(real);
     log.info(`授权读取 ${real}`);
-    return { url: `${FILE_SCHEME}://${token}`, token, path: real };
+    return {
+      url: `${FILE_SCHEME}://${token}`,
+      token,
+      path: real,
+      name: basename(real),
+      sizeBytes: stat.size,
+    };
+  });
+
+  ipcMain.on(CH.fileRevoke, (_e, token: unknown) => {
+    // 禁止渲染进程误吊销回退字体 token
+    if (typeof token === 'string' && token !== '' && token !== fontToken) {
+      files.revoke(token);
+    }
   });
 
   ipcMain.handle(CH.recentList, (): RecentItem[] => recentItems());
@@ -70,6 +111,17 @@ export function registerIpc(deps: IpcDeps): void {
     if (typeof path !== 'string') throw new Error('移除需要一个文件路径');
     store.update({ recent: removeRecent(store.load().recent ?? [], path) });
     return recentItems();
+  });
+  ipcMain.handle(CH.recentClearMissing, (): RecentItem[] => {
+    const kept = (store.load().recent ?? []).filter((e) => existsSync(e.path));
+    store.update({ recent: kept });
+    return recentItems();
+  });
+
+  ipcMain.handle(CH.printImages, async (_e, request: unknown): Promise<PrintResult> => {
+    const req = request as PrintImagesRequest;
+    if (!Array.isArray(req?.pages)) return { ok: false, error: '无效的打印请求' };
+    return printRenderedImages(req, log);
   });
 
   ipcMain.on(CH.logWrite, (_e, message: unknown) => {

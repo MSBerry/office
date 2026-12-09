@@ -11,11 +11,11 @@ export const RENDERER_ORIGIN = `${APP_SCHEME}://kaijuan`;
 export const CSP = [
   "default-src 'self' app:",
   // ⚠️ 少了 wasm-unsafe-eval，PDFium wasm 编译不过，M1b 直接打不开文件
-  "script-src 'self' 'wasm-unsafe-eval'",
+  "script-src 'self' app: blob: 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: kaijuan-file:",
-  "connect-src 'self' app: kaijuan-file:",
-  "worker-src 'self' blob:",
+  "connect-src 'self' app: kaijuan-file: data: blob:",
+  "worker-src 'self' app: blob:",
   "object-src 'none'",
   "frame-src 'none'",
 ].join('; ');

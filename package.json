@@ -1,6 +1,6 @@
 {
   "name": "kaijuan-office",
-  "version": "0.1.0-alpha.2",
+  "version": "0.2.0-alpha.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -43,6 +43,7 @@
     "zustand": "5.1.0"
   },
   "devDependencies": {
+    "@embedpdf/react": "3.6.0",
     "@playwright/test": "1.65.2",
     "@swc/core": "1.16.30",
     "@tailwindcss/vite": "4.3.5",
