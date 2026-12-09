@@ -19,10 +19,12 @@ files:
   - '!{.editorconfig,.gitignore,.npmrc,dev-app-update.yml}'
   - '!**/*.map'
 
-# 回退字体单独放到 resources/fonts/：任务进程和渲染进程都按 KAIJUAN_FONT_DIR 找它。
+# 回退字体与 qpdf 单独放到 resources/：任务进程和渲染进程按对应环境变量找它们。
 extraResources:
   - from: node_modules/@embedpdf/fonts-sc/fonts/NotoSansHans-Regular.otf
     to: fonts/NotoSansHans-Regular.otf
+  - from: vendor/qpdf
+    to: qpdf
   - from: THIRD_PARTY_NOTICES.md
     to: THIRD_PARTY_NOTICES.md
 
