@@ -1,5 +1,15 @@
 // 主进程与渲染进程之间的全部约定。通道名只在这里出现，别在各处写字面量。
 import type { JobProgress, JobRequest, JobResult } from './jobs.ts';
+import type { PageNumberOptions, WatermarkOptions } from './watermark-layout.ts';
+
+export type { PageNumberOptions, WatermarkOptions };
+
+export interface SignatureRecord {
+  id: string;
+  name: string;
+  createdAt: number;
+  pngBase64: string;
+}
 
 export const CH = {
   windowMinimize: 'window:minimize',
@@ -17,12 +27,19 @@ export const CH = {
   dialogOpenFiles: 'dialog:openFiles',
   dialogSaveFile: 'dialog:saveFile',
   dialogOpenDirectory: 'dialog:openDirectory',
+  dialogOpenImage: 'dialog:openImage',
   fileAuthorize: 'file:authorize',
   fileRevoke: 'file:revoke',
   fileSave: 'file:save',
   fileSaveAs: 'file:saveAs',
   fileReadBytes: 'file:readBytes',
+  fileReadImageBytes: 'file:readImageBytes',
   fileDefaultDerivedPath: 'file:defaultDerivedPath',
+  signaturesList: 'signatures:list',
+  signaturesSave: 'signatures:save',
+  signaturesDelete: 'signatures:delete',
+  pdfApplyWatermark: 'pdf:applyWatermark',
+  pdfApplyPageNumbers: 'pdf:applyPageNumbers',
   recentList: 'recent:list',
   recentRemove: 'recent:remove',
   recentClearMissing: 'recent:clearMissing',
@@ -166,6 +183,7 @@ export interface KaijuanApi {
     openFiles(title?: string): Promise<string[]>;
     saveFile(defaultPath?: string, title?: string): Promise<string | undefined>;
     openDirectory(defaultPath?: string, title?: string): Promise<string | undefined>;
+    openImage(title?: string): Promise<string | undefined>;
   };
   files: {
     authorize(path: string): Promise<AuthorizedFile>;
@@ -174,7 +192,17 @@ export interface KaijuanApi {
     save(request: SaveFileRequest): Promise<SaveFileResult>;
     saveAs(request: SaveAsRequest): Promise<SaveAsResult>;
     readBytes(path: string): Promise<Uint8Array>;
+    readImageBytes(path: string): Promise<Uint8Array>;
     defaultDerivedPath(sourcePath: string, operation: string): Promise<string>;
+  };
+  signatures: {
+    list(): Promise<SignatureRecord[]>;
+    save(name: string, pngBytes: Uint8Array): Promise<SignatureRecord>;
+    delete(id: string): Promise<SignatureRecord[]>;
+  };
+  pdf: {
+    applyWatermark(pdfBytes: Uint8Array, options: WatermarkOptions): Promise<Uint8Array>;
+    applyPageNumbers(pdfBytes: Uint8Array, options: PageNumberOptions): Promise<Uint8Array>;
   };
   recent: {
     list(): Promise<RecentItem[]>;

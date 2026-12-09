@@ -17,6 +17,7 @@ export interface DocumentViewProps {
   docId: string;
   path: string;
   onOpenPath(path: string): void;
+  onReplaceDocumentBytes(bytes: Uint8Array, options?: { structural?: boolean }): Promise<void>;
 }
 
 export interface DocumentModule {

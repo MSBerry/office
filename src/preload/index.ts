@@ -5,6 +5,7 @@ import type {
   AppInfo,
   AuthorizedFile,
   KaijuanApi,
+  PageNumberOptions,
   PrintImagesRequest,
   PrintResult,
   RecentItem,
@@ -14,7 +15,9 @@ import type {
   SaveAsResult,
   SaveFileRequest,
   SaveFileResult,
+  SignatureRecord,
   UpdaterStatus,
+  WatermarkOptions,
   WindowState,
 } from '../shared/ipc.ts';
 import type { JobProgress, JobRequest, JobResult } from '../shared/jobs.ts';
@@ -58,6 +61,7 @@ const api: KaijuanApi = {
       ipcRenderer.invoke(CH.dialogSaveFile, defaultPath, title) as Promise<string | undefined>,
     openDirectory: (defaultPath, title) =>
       ipcRenderer.invoke(CH.dialogOpenDirectory, defaultPath, title) as Promise<string | undefined>,
+    openImage: (title) => ipcRenderer.invoke(CH.dialogOpenImage, title) as Promise<string | undefined>,
   },
   files: {
     authorize: (path) => ipcRenderer.invoke(CH.fileAuthorize, path) as Promise<AuthorizedFile>,
@@ -66,8 +70,20 @@ const api: KaijuanApi = {
     save: (request: SaveFileRequest) => ipcRenderer.invoke(CH.fileSave, request) as Promise<SaveFileResult>,
     saveAs: (request: SaveAsRequest) => ipcRenderer.invoke(CH.fileSaveAs, request) as Promise<SaveAsResult>,
     readBytes: (path) => ipcRenderer.invoke(CH.fileReadBytes, path) as Promise<Uint8Array>,
+    readImageBytes: (path) => ipcRenderer.invoke(CH.fileReadImageBytes, path) as Promise<Uint8Array>,
     defaultDerivedPath: (sourcePath, operation) =>
       ipcRenderer.invoke(CH.fileDefaultDerivedPath, sourcePath, operation) as Promise<string>,
+  },
+  signatures: {
+    list: () => ipcRenderer.invoke(CH.signaturesList) as Promise<SignatureRecord[]>,
+    save: (name, pngBytes) => ipcRenderer.invoke(CH.signaturesSave, name, pngBytes) as Promise<SignatureRecord>,
+    delete: (id) => ipcRenderer.invoke(CH.signaturesDelete, id) as Promise<SignatureRecord[]>,
+  },
+  pdf: {
+    applyWatermark: (pdfBytes: Uint8Array, options: WatermarkOptions) =>
+      ipcRenderer.invoke(CH.pdfApplyWatermark, pdfBytes, options) as Promise<Uint8Array>,
+    applyPageNumbers: (pdfBytes: Uint8Array, options: PageNumberOptions) =>
+      ipcRenderer.invoke(CH.pdfApplyPageNumbers, pdfBytes, options) as Promise<Uint8Array>,
   },
   recent: {
     list: () => ipcRenderer.invoke(CH.recentList) as Promise<RecentItem[]>,

@@ -1,9 +1,16 @@
 // PDF 文档模块（实现 DocumentModule 契约）：
-// - M2 提供「开始」「页面」两个功能区标签（设计 §5、§7.2）；
-// - 文档阅读状态（页码、缩放、视图模式、选中复制、撤销/重做）全部直读 EmbedPDF hooks（spec §4.4）。
+// - M3 提供「开始」「批注」「页面」三个功能区标签（设计 §5、§7.2、§7.3）；
+// - 文档阅读与批注状态全部直读 EmbedPDF hooks（spec §4.4）。
 import { useState } from 'react';
 import type { FailedDocumentInfo, LockedDocumentInfo } from '@embedpdf/core';
+import {
+  AnnotationLayer,
+  useAnnotation,
+  useAnnotationEvent,
+  useAnnotationState,
+} from '@embedpdf/react/annotation';
 import { useHistory, useHistoryEvent, useHistoryState } from '@embedpdf/react/history';
+import { useInteraction, useInteractionState } from '@embedpdf/react/interaction';
 import { LinkLayer } from '@embedpdf/react/link';
 import { RenderLayer } from '@embedpdf/react/render';
 import {
@@ -30,12 +37,17 @@ import {
 } from '@embedpdf/react/stage';
 import type { DocumentModule, DocumentViewProps, RibbonContentProps } from '@renderer/shell/module.ts';
 import { useShellStore } from '@renderer/shell/store.ts';
+import { AnnotationsPanel } from './panels/AnnotationsPanel.tsx';
 import { OutlinePanel } from './panels/OutlinePanel.tsx';
 import { ThumbnailsPanel } from './panels/ThumbnailsPanel.tsx';
+import { PageNumberDialog } from './PageNumberDialog.tsx';
 import { PrintDialog } from './PrintDialog.tsx';
 import { SearchBar } from './SearchBar.tsx';
+import { SIGNATURE_SUBJECT } from './signature-flatten-plugin.ts';
+import { SignatureDialog } from './SignatureDialog.tsx';
 import { SplitDialog } from './SplitDialog.tsx';
 import { usePageActions } from './usePageActions.ts';
+import { WatermarkDialog } from './WatermarkDialog.tsx';
 
 function RibbonGroup({ label, children }: { label: string; children: React.ReactNode }): React.JSX.Element {
   return (
@@ -244,6 +256,196 @@ function HomeRibbonContent({
   );
 }
 
+const ANNOT_COLORS = [
+  { label: '黄', hex: '#facc15' },
+  { label: '绿', hex: '#4ade80' },
+  { label: '蓝', hex: '#60a5fa' },
+  { label: '红', hex: '#f87171' },
+  { label: '紫', hex: '#c084fc' },
+];
+
+function AnnotateRibbonContent({ onSave }: { onSave(): void }): React.JSX.Element {
+  const doc = useDocument();
+  const ready = doc.status === 'ready';
+  const interaction = useInteraction();
+  const activeToolId = useInteractionState((s) => s.activeToolId);
+  const annotation = useAnnotation();
+  const selectedAnnots = useAnnotationState((s) => s.selected);
+  const hasSelection = useSelectionState((s) => s.hasSelection);
+  const history = useHistory();
+  const canUndo = useHistoryState((s) => s.canUndo);
+  const canRedo = useHistoryState((s) => s.canRedo);
+
+  const annotationsPanelOpen = useShellStore((s) => s.annotationsPanelOpen);
+  const toggleAnnotationsPanel = useShellStore((s) => s.toggleAnnotationsPanel);
+  const setSignatureOpen = useShellStore((s) => s.setSignatureOpen);
+  const setWatermarkOpen = useShellStore((s) => s.setWatermarkOpen);
+  const setPageNumberOpen = useShellStore((s) => s.setPageNumberOpen);
+  const setToastError = useShellStore((s) => s.setToastError);
+  const activeTab = useShellStore((s) => s.tabs.find((t) => t.id === s.activeTabId));
+
+  const defaultToolId = ready ? interaction.getDefaultToolId() : null;
+
+  function triggerMarkupTool(toolId: 'highlight' | 'underline' | 'strikeout'): void {
+    if (!ready) return;
+    if (hasSelection) {
+      void annotation.createFromSelection(toolId).catch((err) => {
+        setToastError(`添加标注失败：${err instanceof Error ? err.message : String(err)}`);
+      });
+      return;
+    }
+    if (activeToolId === toolId) {
+      interaction.activateDefaultTool();
+    } else {
+      interaction.activateTool(toolId);
+    }
+  }
+
+  function toggleTool(toolId: string): void {
+    if (!ready) return;
+    if (activeToolId === toolId) {
+      interaction.activateDefaultTool();
+    } else {
+      interaction.activateTool(toolId);
+    }
+  }
+
+  function applyColor(hex: string): void {
+    if (!ready) return;
+    if (activeToolId !== null && annotation.tools.get(activeToolId) !== null) {
+      annotation.tools.updateDefaults(activeToolId, { color: hex });
+    }
+    for (const a of selectedAnnots) {
+      if (annotation.canUpdate(a.ref)) {
+        void annotation.update(a.ref, { color: hex }).catch(() => {});
+      }
+    }
+  }
+
+  return (
+    <div className="flex items-center">
+      <RibbonGroup label="文字标注">
+        <RibbonBtn
+          label="选择"
+          testId="tool-select"
+          title="恢复默认选择指针"
+          active={ready && activeToolId === defaultToolId}
+          disabled={!ready}
+          onClick={() => interaction.activateDefaultTool()}
+        />
+        <RibbonBtn
+          label="高亮"
+          testId="tool-highlight"
+          title="选中文字后点击直接高亮，或切换为高亮工具"
+          active={ready && activeToolId === 'highlight'}
+          disabled={!ready}
+          onClick={() => triggerMarkupTool('highlight')}
+        />
+        <RibbonBtn
+          label="下划线"
+          testId="tool-underline"
+          title="选中文字后点击加下划线，或切换为下划线工具"
+          active={ready && activeToolId === 'underline'}
+          disabled={!ready}
+          onClick={() => triggerMarkupTool('underline')}
+        />
+        <RibbonBtn
+          label="删除线"
+          testId="tool-strikeout"
+          title="选中文字后点击加删除线，或切换为删除线工具"
+          active={ready && activeToolId === 'strikeout'}
+          disabled={!ready}
+          onClick={() => triggerMarkupTool('strikeout')}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="批注工具">
+        <RibbonBtn
+          label="便签"
+          testId="tool-note"
+          title="在页面任意位置放置便签批注"
+          active={ready && activeToolId === 'note'}
+          disabled={!ready}
+          onClick={() => toggleTool('note')}
+        />
+        <RibbonBtn
+          label="文本框"
+          testId="tool-free-text"
+          title="在页面上放置自由文本框"
+          active={ready && activeToolId === 'free-text'}
+          disabled={!ready}
+          onClick={() => toggleTool('free-text')}
+        />
+        <RibbonBtn
+          label="手绘"
+          testId="tool-ink"
+          title="自由手绘线条"
+          active={ready && activeToolId === 'ink'}
+          disabled={!ready}
+          onClick={() => toggleTool('ink')}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="颜色">
+        <div className="flex items-center gap-1 px-1 py-0.5">
+          {ANNOT_COLORS.map((c) => (
+            <button
+              key={c.hex}
+              type="button"
+              disabled={!ready}
+              title={`颜色：${c.label}`}
+              onClick={() => applyColor(c.hex)}
+              className="h-4 w-4 rounded-full border border-zinc-300 transition-transform hover:scale-110 disabled:opacity-40"
+              style={{ backgroundColor: c.hex }}
+            />
+          ))}
+        </div>
+      </RibbonGroup>
+
+      <RibbonGroup label="签名与页面内容">
+        <RibbonBtn
+          label="签名图案"
+          testId="btn-open-signature"
+          title="手写、导入图片或文字生成签名图案（保存时固定进页面内容）"
+          disabled={!ready}
+          onClick={() => setSignatureOpen(true)}
+        />
+        <RibbonBtn
+          label="水印"
+          testId="btn-open-watermark"
+          title="添加文字或图片水印"
+          disabled={!ready}
+          onClick={() => setWatermarkOpen(true)}
+        />
+        <RibbonBtn
+          label="页码"
+          testId="btn-open-page-numbers"
+          title="批量添加页码"
+          disabled={!ready}
+          onClick={() => setPageNumberOpen(true)}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="批注面板">
+        <RibbonBtn
+          label="批注列表"
+          testId="btn-toggle-annotations"
+          title="打开或收起右侧批注列表"
+          active={annotationsPanelOpen}
+          disabled={!ready}
+          onClick={toggleAnnotationsPanel}
+        />
+      </RibbonGroup>
+
+      <RibbonGroup label="保存与撤销">
+        <RibbonBtn label="保存" active={Boolean(activeTab?.dirty)} disabled={!ready} onClick={onSave} />
+        <RibbonBtn label="撤销" disabled={!ready || !canUndo} onClick={() => history.undo()} />
+        <RibbonBtn label="重做" disabled={!ready || !canRedo} onClick={() => history.redo()} />
+      </RibbonGroup>
+    </div>
+  );
+}
+
 function PageRibbonContent({ onSave }: { onSave(): void }): React.JSX.Element {
   const doc = useDocument();
   const ready = doc.status === 'ready';
@@ -354,6 +556,9 @@ function PageRibbonContent({ onSave }: { onSave(): void }): React.JSX.Element {
 }
 
 function PdfRibbonContent({ tabId, onOpenFile, onSave, onSaveAs }: RibbonContentProps): React.JSX.Element {
+  if (tabId === 'annotate') {
+    return <AnnotateRibbonContent onSave={onSave} />;
+  }
   if (tabId === 'page') {
     return <PageRibbonContent onSave={onSave} />;
   }
@@ -392,7 +597,6 @@ function PdfStatusBarContent(): React.JSX.Element {
 
   return (
     <div className="flex w-full items-center justify-between gap-4">
-      {/* 左侧页码与直跳输入 */}
       <div className="flex items-center gap-1.5" data-testid="status-page">
         <span>第</span>
         <input
@@ -416,7 +620,6 @@ function PdfStatusBarContent(): React.JSX.Element {
         <span>页 / 共 {totalPages} 页</span>
       </div>
 
-      {/* 右侧缩放控制 */}
       <div className="flex items-center gap-1" data-testid="status-zoom">
         <button
           type="button"
@@ -537,15 +740,43 @@ function DocumentErrorView({ doc, path }: { doc: FailedDocumentInfo; path: strin
   );
 }
 
-/** 订阅当前文档的撤销/重做事件，同步标签栏的脏标游标。 */
-function HistoryDirtyBridge({ docId }: { docId: string }): null {
+/** 订阅当前文档的撤销/重做与批注变更事件，同步标签脏标；普通批注走增量保存，签名图案标结构改动。 */
+function DocumentDirtyBridge({ docId }: { docId: string }): null {
   const stepTabHistory = useShellStore((s) => s.stepTabHistory);
+  const markTabEdited = useShellStore((s) => s.markTabEdited);
+
   useHistoryEvent(
     (h) => h.onUndone,
     (ev) => {
       stepTabHistory(docId, ev.redo ? 'redo' : 'undo');
     },
   );
+
+  useAnnotationEvent(
+    (a) => a.onCreated,
+    (ev) => {
+      if (ev.origin.kind !== 'local') return;
+      const isSig = ev.annotation.subtype === 'stamp' && ev.annotation.subject === SIGNATURE_SUBJECT;
+      markTabEdited(docId, { structural: isSig });
+    },
+  );
+
+  useAnnotationEvent(
+    (a) => a.onUpdated,
+    (ev) => {
+      if (ev.origin.kind !== 'local') return;
+      markTabEdited(docId, { structural: false });
+    },
+  );
+
+  useAnnotationEvent(
+    (a) => a.onDeleted,
+    (ev) => {
+      if (ev.origin.kind !== 'local') return;
+      markTabEdited(docId, { structural: false });
+    },
+  );
+
   return null;
 }
 
@@ -568,6 +799,7 @@ function StageWithLayers(): React.JSX.Element {
             <RenderLayer />
             <SelectionLayer />
             <SearchLayer onHitClick={(hit) => search.goToHit(hit)} />
+            <AnnotationLayer />
             <LinkLayer />
           </>
         )}
@@ -576,9 +808,15 @@ function StageWithLayers(): React.JSX.Element {
   );
 }
 
-function PdfDocumentView({ docId, path, onOpenPath }: DocumentViewProps): React.JSX.Element {
+function PdfDocumentView({
+  docId,
+  path,
+  onOpenPath,
+  onReplaceDocumentBytes,
+}: DocumentViewProps): React.JSX.Element {
   const sidebarPanel = useShellStore((s) => s.sidebarPanel);
   const setSidebarPanel = useShellStore((s) => s.setSidebarPanel);
+  const annotationsPanelOpen = useShellStore((s) => s.annotationsPanelOpen);
 
   return (
     <DocumentScope id={docId}>
@@ -592,7 +830,7 @@ function PdfDocumentView({ docId, path, onOpenPath }: DocumentViewProps): React.
           locked={(lockedDoc) => <PasswordPrompt doc={lockedDoc} />}
           error={(failedDoc) => <DocumentErrorView doc={failedDoc} path={path} />}
         >
-          <HistoryDirtyBridge docId={docId} />
+          <DocumentDirtyBridge docId={docId} />
 
           {/* 左侧面板：缩略图 / 目录切换 */}
           {sidebarPanel !== null && (
@@ -637,8 +875,14 @@ function PdfDocumentView({ docId, path, onOpenPath }: DocumentViewProps): React.
             <StageWithLayers />
           </div>
 
+          {/* 右侧批注列表面板（设计 §7.3） */}
+          {annotationsPanelOpen && <AnnotationsPanel />}
+
           <PrintDialog />
           <SplitDialog docPath={path} onOpenPath={onOpenPath} />
+          <SignatureDialog />
+          <WatermarkDialog docId={docId} onReplaceDocumentBytes={onReplaceDocumentBytes} />
+          <PageNumberDialog docId={docId} onReplaceDocumentBytes={onReplaceDocumentBytes} />
         </DocumentGate>
       </div>
     </DocumentScope>
@@ -650,6 +894,7 @@ export const pdfModule: DocumentModule = {
   extensions: ['.pdf'],
   ribbonTabs: [
     { id: 'home', label: '开始' },
+    { id: 'annotate', label: '批注' },
     { id: 'page', label: '页面' },
   ],
   DocumentView: PdfDocumentView,

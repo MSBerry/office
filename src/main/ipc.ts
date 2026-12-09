@@ -5,6 +5,7 @@ import { CH } from '../shared/ipc.ts';
 import type {
   AppInfo,
   AuthorizedFile,
+  PageNumberOptions,
   PrintImagesRequest,
   PrintResult,
   RecentItem,
@@ -14,6 +15,8 @@ import type {
   SaveAsResult,
   SaveFileRequest,
   SaveFileResult,
+  SignatureRecord,
+  WatermarkOptions,
 } from '../shared/ipc.ts';
 import type { JobRequest, JobResult } from '../shared/jobs.ts';
 import { atomicWriteFile, readFileStamp } from './atomic-write.ts';
@@ -21,11 +24,13 @@ import type { AuthorizedFiles } from './authorized-files.ts';
 import { cancelJob, runJob } from './jobs.ts';
 import type { Logger } from './logger.ts';
 import { defaultDerivedPath } from './output-path.ts';
+import { applyPageNumbersToPdf, applyWatermarkToPdf } from './pdf-content-stamp.ts';
 import { pdfHasSignature } from './pdf-signature.ts';
 import { printRenderedImages } from './print.ts';
 import { FILE_SCHEME } from './protocol.ts';
 import { addRecent, removeRecent } from './recent.ts';
 import { listRecoverySnapshots, removeRecoverySnapshot, writeRecoverySnapshot } from './recovery.ts';
+import { deleteSignature, listSignatures, saveSignature } from './signatures.ts';
 import * as store from './store.ts';
 import { checkForUpdates, quitAndInstall, updaterUsable } from './updater.ts';
 import { forceCloseWindow } from './window.ts';
@@ -60,6 +65,12 @@ function noticesPath(): string {
 function recoveryDir(): string {
   return join(app.getPath('userData'), 'recovery');
 }
+
+function signaturesDir(): string {
+  return join(app.getPath('userData'), 'signatures');
+}
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff']);
 
 function toUint8Array(data: unknown): Uint8Array {
   if (data instanceof Uint8Array) return data;
@@ -150,6 +161,15 @@ export function registerIpc(deps: IpcDeps): void {
     },
   );
 
+  ipcMain.handle(CH.dialogOpenImage, async (_e, title: unknown): Promise<string | undefined> => {
+    const result = await dialog.showOpenDialog({
+      title: typeof title === 'string' && title !== '' ? title : '选择图片',
+      properties: ['openFile'],
+      filters: [{ name: '图片文件（PNG / JPG / WebP / TIFF）', extensions: ['png', 'jpg', 'jpeg', 'webp', 'tif', 'tiff'] }],
+    });
+    return result.canceled ? undefined : result.filePaths[0];
+  });
+
   ipcMain.handle(CH.fileAuthorize, (_e, path: unknown): AuthorizedFile => {
     if (typeof path !== 'string' || path === '') throw new Error('授权需要一个文件路径');
     // 先解成绝对真实路径（解符号链接）再入表，免得同一文件有多种写法
@@ -224,6 +244,47 @@ export function registerIpc(deps: IpcDeps): void {
       throw new Error('仅允许读取 PDF 文件');
     }
     return new Uint8Array(readFileSync(real));
+  });
+
+  ipcMain.handle(CH.fileReadImageBytes, (_e, path: unknown): Uint8Array => {
+    if (typeof path !== 'string' || path === '') throw new Error('读取需要一个图片路径');
+    const real = realpathSync.native(path);
+    if (!IMAGE_EXTS.has(extname(real).toLowerCase())) {
+      throw new Error('仅支持 PNG / JPG / WebP / TIFF 图片');
+    }
+    return new Uint8Array(readFileSync(real));
+  });
+
+  ipcMain.handle(CH.signaturesList, (): SignatureRecord[] => listSignatures(signaturesDir()));
+  ipcMain.handle(CH.signaturesSave, (_e, name: unknown, pngBytes: unknown): SignatureRecord => {
+    const label = typeof name === 'string' ? name : '我的签名';
+    return saveSignature(signaturesDir(), label, toUint8Array(pngBytes));
+  });
+  ipcMain.handle(CH.signaturesDelete, (_e, id: unknown): SignatureRecord[] => {
+    if (typeof id !== 'string' || id === '') return listSignatures(signaturesDir());
+    return deleteSignature(signaturesDir(), id);
+  });
+
+  let cachedNotoBytes: Uint8Array | undefined;
+  const loadNotoBytes = (): Uint8Array => {
+    if (cachedNotoBytes === undefined) {
+      cachedNotoBytes = new Uint8Array(readFileSync(fontRealPath));
+    }
+    return cachedNotoBytes;
+  };
+
+  ipcMain.handle(CH.pdfApplyWatermark, async (_e, pdfBytes: unknown, options: unknown): Promise<Uint8Array> => {
+    const opt = options as WatermarkOptions;
+    const normalized: WatermarkOptions =
+      opt.kind === 'image' ? { ...opt, imageBytes: toUint8Array(opt.imageBytes) } : opt;
+    log.info(`写入${normalized.kind === 'text' ? '文字' : '图片'}水印`);
+    return applyWatermarkToPdf(toUint8Array(pdfBytes), normalized, loadNotoBytes());
+  });
+
+  ipcMain.handle(CH.pdfApplyPageNumbers, async (_e, pdfBytes: unknown, options: unknown): Promise<Uint8Array> => {
+    const opt = options as PageNumberOptions;
+    log.info('写入页码');
+    return applyPageNumbersToPdf(toUint8Array(pdfBytes), opt, loadNotoBytes());
   });
 
   ipcMain.handle(CH.fileDefaultDerivedPath, (_e, sourcePath: unknown, operation: unknown): string => {

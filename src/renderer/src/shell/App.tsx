@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Engine, HostFetch } from '@embedpdf/core';
 import { useHistory } from '@embedpdf/react/history';
-import { Viewer, useDocuments } from '@embedpdf/react/runtime';
+import { Viewer, useCapability, useDocuments } from '@embedpdf/react/runtime';
 import { useStage } from '@embedpdf/react/stage';
 import type { RecoverySnapshot } from '@shared/ipc.ts';
 import { createPdfEngine } from '@renderer/modules/pdf/engine.ts';
 import { pdfModule } from '@renderer/modules/pdf/PdfModule.tsx';
 import { createPdfPlugins } from '@renderer/modules/pdf/plugins.ts';
+import { SignatureFlattenToken } from '@renderer/modules/pdf/signature-flatten-plugin.ts';
 import { AboutDialog } from './AboutDialog.tsx';
 import { HomePage } from './HomePage.tsx';
 import { MergeDialog } from './MergeDialog.tsx';
@@ -46,6 +47,8 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const documents = useDocuments();
   const stage = useStage();
   const history = useHistory();
+  const sigFlatten = useCapability(SignatureFlattenToken);
+  const markTabEdited = useShellStore((s) => s.markTabEdited);
 
   const tabs = useShellStore((s) => s.tabs);
   const activeTabId = useShellStore((s) => s.activeTabId);
@@ -250,13 +253,23 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       if (tab === undefined) return false;
       setToastError(null);
 
-      const structural = Boolean(tab.structuralDirty);
+      const hasPendingSigs = await sigFlatten.hasPendingSignatures(tab.id).catch(() => false);
+      const structural = Boolean(tab.structuralDirty) || hasPendingSigs;
       let useSaveAs = Boolean(options.saveAs);
 
       if (!useSaveAs && structural && tab.hasSignature) {
         const sigChoice = await askSignatureChoice(tab.name);
         if (sigChoice === 'cancel') return false;
         if (sigChoice === 'save-as') useSaveAs = true;
+      }
+
+      if (hasPendingSigs) {
+        try {
+          await sigFlatten.flattenSignatures(tab.id);
+        } catch (err) {
+          setToastError(`固定签名图案失败：${err instanceof Error ? err.message : String(err)}`);
+          return false;
+        }
       }
 
       let bytes: Uint8Array;
@@ -352,7 +365,20 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       setRecent,
       setToastError,
       setToastSuccess,
+      sigFlatten,
     ],
+  );
+
+  /** 将水印/页码等写入后的新字节实时回载到当前标签并标脏（不改磁盘，待用户 Ctrl+S 保存）。 */
+  const replaceDocumentBytes = useCallback(
+    async (tabId: string, bytes: Uint8Array, options?: { structural?: boolean }): Promise<void> => {
+      const tab = useShellStore.getState().tabs.find((t) => t.id === tabId);
+      if (tab === undefined) return;
+      await documents.close(tab.id);
+      await documents.open({ kind: 'bytes', bytes, id: tab.id }, { name: tab.name, activate: true });
+      markTabEdited(tab.id, { structural: options?.structural ?? true, hardDirty: true });
+    },
+    [documents, markTabEdited],
   );
 
   const closeTabImmediate = useCallback(
@@ -659,6 +685,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
             docId={activeTab.id}
             path={activeTab.path}
             onOpenPath={(p) => void openPath(p)}
+            onReplaceDocumentBytes={(bytes, opts) => replaceDocumentBytes(activeTab.id, bytes, opts)}
           />
         )}
 
