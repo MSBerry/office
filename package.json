@@ -43,6 +43,7 @@
     "zustand": "5.1.0"
   },
   "devDependencies": {
+    "@embedpdf/react": "3.6.0",
     "@playwright/test": "1.65.2",
     "@swc/core": "1.16.30",
     "@tailwindcss/vite": "4.3.5",
