@@ -62,6 +62,7 @@ const api: KaijuanApi = {
     openDirectory: (defaultPath, title) =>
       ipcRenderer.invoke(CH.dialogOpenDirectory, defaultPath, title) as Promise<string | undefined>,
     openImage: (title) => ipcRenderer.invoke(CH.dialogOpenImage, title) as Promise<string | undefined>,
+    openImages: (title) => ipcRenderer.invoke(CH.dialogOpenImages, title) as Promise<string[]>,
   },
   files: {
     authorize: (path) => ipcRenderer.invoke(CH.fileAuthorize, path) as Promise<AuthorizedFile>,

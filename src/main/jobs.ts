@@ -50,9 +50,13 @@ export function runJob(request: JobRequest, options: RunJobOptions | number = {}
 
   return new Promise((resolve) => {
     // jobs.cjs 和 index.cjs 是同一次构建的两个产物，都在 out/main 下；
-    // 打包后字体由 extraResources 放到 resources/fonts/，显式传 KAIJUAN_FONT_DIR 给任务进程。
+    // 打包后字体与 qpdf 由 extraResources 放到 resources/，显式传环境变量给任务进程。
     const env: NodeJS.ProcessEnv = app.isPackaged
-      ? { ...process.env, KAIJUAN_FONT_DIR: join(process.resourcesPath, 'fonts') }
+      ? {
+          ...process.env,
+          KAIJUAN_FONT_DIR: join(process.resourcesPath, 'fonts'),
+          KAIJUAN_QPDF_DIR: join(process.resourcesPath, 'qpdf'),
+        }
       : process.env;
     const child = utilityProcess.fork(join(__dirname, 'jobs.cjs'), [], {
       serviceName: `kaijuan-${request.kind}`,

@@ -170,6 +170,15 @@ export function registerIpc(deps: IpcDeps): void {
     return result.canceled ? undefined : result.filePaths[0];
   });
 
+  ipcMain.handle(CH.dialogOpenImages, async (_e, title: unknown): Promise<string[]> => {
+    const result = await dialog.showOpenDialog({
+      title: typeof title === 'string' && title !== '' ? title : '选择多张图片（不支持 HEIC）',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: '图片文件（PNG / JPG / WebP / TIFF）', extensions: ['png', 'jpg', 'jpeg', 'webp', 'tif', 'tiff'] }],
+    });
+    return result.canceled ? [] : result.filePaths;
+  });
+
   ipcMain.handle(CH.fileAuthorize, (_e, path: unknown): AuthorizedFile => {
     if (typeof path !== 'string' || path === '') throw new Error('授权需要一个文件路径');
     // 先解成绝对真实路径（解符号链接）再入表，免得同一文件有多种写法
@@ -321,11 +330,23 @@ export function registerIpc(deps: IpcDeps): void {
     if (typeof path === 'string') void shell.showItemInFolder(path);
   });
 
+  const ALLOWED_JOB_KINDS = new Set([
+    'smoke',
+    'merge',
+    'split',
+    'pdf-to-images',
+    'images-to-pdf',
+    'compress',
+    'encrypt',
+    'decrypt',
+  ]);
+
   ipcMain.handle(CH.jobsRun, async (_e, request: unknown): Promise<JobResult> => {
     const req = request as JobRequest;
-    if (req?.kind !== 'smoke' && req?.kind !== 'merge' && req?.kind !== 'split') {
+    if (typeof req?.kind !== 'string' || !ALLOWED_JOB_KINDS.has(req.kind)) {
       return { ok: false, error: `未知任务类型 ${String((req as { kind?: unknown })?.kind)}` };
     }
+    // ⚠️ 只记任务类型，绝不记录密码或请求明细（设计 §8）
     log.info(`派任务 ${req.kind}`);
     return runJob(req, {
       onProgress: (progress) => {
