@@ -38,6 +38,8 @@ export function HomePage({
   const recent = useShellStore((s) => s.recent);
   const appInfo = useShellStore((s) => s.appInfo);
   const setMergeOpen = useShellStore((s) => s.setMergeOpen);
+  const setImagesToPdfOpen = useShellStore((s) => s.setImagesToPdfOpen);
+  const setCompressTarget = useShellStore((s) => s.setCompressTarget);
   const missingCount = recent.filter((item) => item.missing).length;
 
   return (
@@ -147,10 +149,10 @@ export function HomePage({
             )}
           </section>
 
-          {/* 右侧多文件工具区（设计 §5） */}
+          {/* 右侧多文件工具区（设计 §5：合并 PDF / 图片转 PDF / 批量压缩） */}
           <aside className="space-y-3">
-            <section className="rounded-xl border border-zinc-200 bg-white p-4 shadow-2xs">
-              <h2 className="mb-3 text-sm font-semibold text-zinc-800">多文件工具</h2>
+            <section className="space-y-2.5 rounded-xl border border-zinc-200 bg-white p-4 shadow-2xs">
+              <h2 className="text-sm font-semibold text-zinc-800">多文件工具</h2>
               <button
                 type="button"
                 data-testid="btn-open-merge"
@@ -163,7 +165,41 @@ export function HomePage({
                 <div className="min-w-0">
                   <div className="text-sm font-medium text-zinc-900">合并 PDF</div>
                   <div className="mt-0.5 text-xs text-zinc-500">
-                    把多个 PDF 按顺序合为一份，支持为每个文件挑选页码范围
+                    把多个 PDF 按顺序合为一份，支持每文件挑页码
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-open-images-to-pdf"
+                onClick={() => setImagesToPdfOpen(true)}
+                className="flex w-full items-start gap-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 text-left transition-colors hover:border-emerald-300 hover:bg-emerald-50/50"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-100 text-sm font-semibold text-emerald-700">
+                  图
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-zinc-900">图片转 PDF</div>
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    JPG / PNG / WebP / TIFF 合成 PDF（不支持 HEIC）
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-open-batch-compress"
+                onClick={() => setCompressTarget('batch')}
+                className="flex w-full items-start gap-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 text-left transition-colors hover:border-amber-300 hover:bg-amber-50/50"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-sm font-semibold text-amber-700">
+                  压
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-zinc-900">批量压缩 PDF</div>
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    一次选择多份 PDF 分别减小体积，保留原文件
                   </div>
                 </div>
               </button>
