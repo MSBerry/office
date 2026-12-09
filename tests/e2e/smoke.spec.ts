@@ -1,13 +1,16 @@
 // M1b + M2 端到端冒烟：外壳窗口/首页/合并入口、阅读器基础操作、页面整理、撤销重做、原子保存、脏标签拦截与签名警告。
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
+import { imagesToPdfBytes } from '../../src/main/images-to-pdf.ts';
 
 const SAMPLES = process.env.KAIJUAN_SAMPLES ?? 'F:/tmp/kaijuan-samples';
 const ARXIV_PDF = join(SAMPLES, 'public', 'arxiv-attention.pdf');
 const CONTRACT_PDF = join(SAMPLES, 'wps', 'contract.pdf');
 const SIGNED_PDF = join(SAMPLES, 'generated', 'signed.pdf');
+const SCAN_JPG = join(SAMPLES, 'scans', 'scan-01.jpg');
+const SCAN_TXT = join(SAMPLES, 'scans', 'scan-01.txt');
 
 async function launchIsolated(extraArgs: string[] = []) {
   const userDataDir = mkdtempSync(join(tmpdir(), 'kaijuan-e2e-'));
@@ -326,6 +329,53 @@ test('M4 PDF 转图片、压缩提示与 qpdf 加密/打开输密码/去密码�
     await expect(win.getByTestId('protect-dialog-decrypt')).toContainText('已去除密码', { timeout: 20_000 });
     await win.getByTestId('protect-dialog-decrypt').getByRole('button', { name: '打开新文件' }).click();
     await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 20_000 });
+  } finally {
+    await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('M5 离线 OCR 识别纯图扫描件写隐形文字层后可 Ctrl+F 搜索，且二次识别自动跳过已有文字页', async () => {
+  if (!existsSync(SCAN_JPG) || !existsSync(SCAN_TXT)) {
+    console.warn(`[test:e2e] 跳过 M5 OCR 用例：扫描样本不存在（${SCAN_JPG}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-m5-e2e-'));
+  const scanPdf = join(workDir, 'scan-m5.pdf');
+  const pdfBytes = await imagesToPdfBytes([SCAN_JPG], { pageSize: 'a4', marginMm: 0 });
+  writeFileSync(scanPdf, pdfBytes);
+
+  // 从真值文本中挑一个长度 ≥ 4 的中文短语作为搜索词
+  const truth = readFileSync(SCAN_TXT, 'utf8');
+  const probeMatch = truth.match(/[\u4e00-\u9fa5]{4,6}/);
+  const probe = probeMatch?.[0] ?? '合同';
+
+  const { app, cleanup } = await launchIsolated([scanPdf]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('status-page')).toContainText('共 1 页', { timeout: 20_000 });
+
+    // 1. 切到「转换」标签 → 打开 OCR 弹窗 → 开始离线识别
+    await win.getByTestId('ribbon-tab-convert').click();
+    await win.getByTestId('btn-open-ocr').click();
+    await expect(win.getByTestId('ocr-dialog')).toBeVisible();
+    await win.getByTestId('btn-start-ocr').click();
+    await expect(win.getByTestId('ocr-result-box')).toContainText('识别完成：识别 1 页', { timeout: 60_000 });
+
+    // 2. 打开识别后的 PDF，Ctrl+F 搜索真值中文短语应命中
+    await win.getByTestId('ocr-result-box').getByRole('button', { name: '打开识别后的 PDF' }).click();
+    await expect(win.getByTestId('status-page')).toContainText('共 1 页', { timeout: 20_000 });
+    await win.keyboard.press('Control+f');
+    await win.getByLabel('查找文字').fill(probe);
+    await expect(win.getByTestId('search-counter')).not.toHaveText('0 / 0', { timeout: 15_000 });
+    await win.getByLabel('关闭搜索').click();
+
+    // 3. 对已经含文字层的 PDF 再次点击 OCR，默认勾选跳过已有文字页应自动跳过 1 页
+    await win.getByTestId('btn-open-ocr').click();
+    await win.getByTestId('btn-start-ocr').click();
+    await expect(win.getByTestId('ocr-result-box')).toContainText('均已有可搜索文字', { timeout: 15_000 });
   } finally {
     await cleanup();
     rmSync(workDir, { recursive: true, force: true });
