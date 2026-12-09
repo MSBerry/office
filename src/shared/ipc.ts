@@ -7,13 +7,17 @@ export const CH = {
   windowClose: 'window:close',
   windowState: 'window:state',
   appInfo: 'app:info',
+  appNotices: 'app:notices',
   updaterCheck: 'updater:check',
   updaterInstall: 'updater:install',
   updaterStatus: 'updater:status',
   dialogOpenFile: 'dialog:openFile',
   fileAuthorize: 'file:authorize',
+  fileRevoke: 'file:revoke',
   recentList: 'recent:list',
   recentRemove: 'recent:remove',
+  recentClearMissing: 'recent:clearMissing',
+  printImages: 'print:images',
   logWrite: 'log:write',
   logRevealFolder: 'log:revealFolder',
   shellOpenPath: 'shell:openPath',
@@ -31,6 +35,8 @@ export interface AppInfo {
   userData: string;
   logDir: string;
   packaged: boolean;
+  /** 预授权的思源黑体（Noto Sans SC）回退字体 URL，渲染进程启动 PDF 引擎时必配。 */
+  fontUrl: string;
 }
 
 export type UpdaterStatus =
@@ -47,12 +53,31 @@ export interface AuthorizedFile {
   url: string;
   token: string;
   path: string;
+  name: string;
+  sizeBytes: number;
 }
 
 export interface RecentItem {
   path: string;
   openedAt: number;
   missing: boolean;
+}
+
+export interface PrintPageImage {
+  dataUrl: string;
+  widthPt: number;
+  heightPt: number;
+}
+
+export interface PrintImagesRequest {
+  title: string;
+  pages: PrintPageImage[];
+}
+
+export interface PrintResult {
+  ok: boolean;
+  cancelled?: boolean;
+  error?: string;
 }
 
 export interface KaijuanApi {
@@ -64,6 +89,7 @@ export interface KaijuanApi {
   };
   app: {
     info(): Promise<AppInfo>;
+    notices(): Promise<string>;
   };
   updater: {
     check(): Promise<void>;
@@ -75,10 +101,16 @@ export interface KaijuanApi {
   };
   files: {
     authorize(path: string): Promise<AuthorizedFile>;
+    revoke(token: string): void;
+    pathForFile(file: File): string;
   };
   recent: {
     list(): Promise<RecentItem[]>;
     remove(path: string): Promise<RecentItem[]>;
+    clearMissing(): Promise<RecentItem[]>;
+  };
+  print: {
+    images(request: PrintImagesRequest): Promise<PrintResult>;
   };
   log: {
     write(message: string): void;
