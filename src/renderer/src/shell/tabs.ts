@@ -1,0 +1,58 @@
+// 标签栏的纯逻辑：Windows 路径去重键、拖拽重排、关标签后落点、内存温和提示判定。
+export interface TabItem {
+  id: string;
+  kind: 'pdf';
+  path: string;
+  name: string;
+  url: string;
+  token: string;
+  sizeBytes: number;
+}
+
+export const LARGE_FILE_BYTES = 100 * 1024 * 1024;
+export const TAB_HINT_COUNT = 8;
+export const LARGE_FILE_HINT_COUNT = 4;
+
+export function normalizePathKey(path: string): string {
+  return path.replace(/\//g, '\\').toLowerCase();
+}
+
+export function reorderTabs(tabs: readonly TabItem[], fromId: string, toId: string): TabItem[] {
+  if (fromId === toId) return [...tabs];
+  const fromIdx = tabs.findIndex((t) => t.id === fromId);
+  const toIdx = tabs.findIndex((t) => t.id === toId);
+  if (fromIdx === -1 || toIdx === -1) return [...tabs];
+  const next = [...tabs];
+  const [moved] = next.splice(fromIdx, 1);
+  if (moved === undefined) return [...tabs];
+  next.splice(toIdx, 0, moved);
+  return next;
+}
+
+/** 关闭一个标签后应该激活谁：关当前标签时优先切到右侧邻居，否则左侧邻居，都没有就回首页。 */
+export function nextActiveAfterClose(
+  tabs: readonly TabItem[],
+  closedId: string,
+  currentActiveId: string,
+): string {
+  if (currentActiveId !== closedId) return currentActiveId;
+  const idx = tabs.findIndex((t) => t.id === closedId);
+  if (idx === -1) return 'home';
+  const right = tabs[idx + 1];
+  if (right !== undefined) return right.id;
+  const left = tabs[idx - 1];
+  if (left !== undefined) return left.id;
+  return 'home';
+}
+
+/** M1b 多文档内存 spike（docs/pdf/M1B_MEMORY_SPIKE.md）定下的温和提示规则。 */
+export function memoryNoticeForTabs(tabs: readonly TabItem[]): string | null {
+  const largeCount = tabs.filter((t) => t.sizeBytes >= LARGE_FILE_BYTES).length;
+  if (largeCount >= LARGE_FILE_HINT_COUNT) {
+    return `已同时打开 ${largeCount} 份大文件（≥100 MB），内存占用较高，建议关闭暂不查看的标签。`;
+  }
+  if (tabs.length >= TAB_HINT_COUNT) {
+    return `已打开 ${tabs.length} 份文档，如需释放内存可关闭暂不查看的标签。`;
+  }
+  return null;
+}
