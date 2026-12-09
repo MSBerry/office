@@ -54,7 +54,7 @@ test('启动后首页出现含合并入口，自绘最大化按钮可控窗口�
   }
 });
 
-test('打开 PDF 后显示「开始」「页面」功能区，支持目录跳转、Ctrl+F 搜索与关闭标签回首页', async () => {
+test('打开 PDF 后显示「开始」「批注」「页面」功能区，支持目录跳转、Ctrl+F 搜索与关闭标签回首页', async () => {
   if (!existsSync(ARXIV_PDF) || !existsSync(CONTRACT_PDF)) {
     console.warn(`[test:e2e] 跳过阅读器样本用例：样本目录不存在（${SAMPLES}）`);
     test.skip();
@@ -67,7 +67,7 @@ test('打开 PDF 后显示「开始」「页面」功能区，支持目录跳转
 
     // 1. 等文档渲染完成并核对状态栏页数与功能区标签
     await expect(win.getByTestId('status-page')).toContainText('共 15 页', { timeout: 20_000 });
-    await expect(win.locator('[data-testid^="ribbon-tab-"]')).toHaveText(['开始', '页面']);
+    await expect(win.locator('[data-testid^="ribbon-tab-"]')).toHaveText(['开始', '批注', '页面']);
 
     // 2. 切到目录面板并点击书签跳转
     await win.locator('aside').getByRole('button', { name: '目录' }).click();
@@ -191,6 +191,76 @@ test('M2 带数字签名 PDF 修改页面结构后保存前弹出签名失效警
     await win.getByTestId('dialog-signature-warning').getByRole('button', { name: '仍要覆盖保存' }).click();
     await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
     await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+  } finally {
+    await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('M3 签名图案保存压平固定、文字水印与页码写入后重开可搜到', async () => {
+  if (!existsSync(CONTRACT_PDF)) {
+    console.warn(`[test:e2e] 跳过 M3 标注与签名用例：样本不存在（${CONTRACT_PDF}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-m3-e2e-'));
+  const workPdf = join(workDir, 'contract-m3.pdf');
+  copyFileSync(CONTRACT_PDF, workPdf);
+
+  const { app, cleanup } = await launchIsolated([workPdf]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 20_000 });
+
+    // 1. 切到「批注」标签，用文字生成签名图案并放到当前页
+    await win.getByTestId('ribbon-tab-annotate').click();
+    await win.getByTestId('btn-open-signature').click();
+    await expect(win.getByTestId('signature-dialog')).toContainText('这是签名图案，不是带证书的数字签名');
+    await win.getByTestId('sig-tab-text').click();
+    await win.getByTestId('sig-text-input').fill('张三');
+    await win.getByTestId('btn-place-signature').click();
+    await expect(win.getByTestId('tab-dirty-dot')).toBeVisible({ timeout: 10_000 });
+
+    // 2. 打开右侧批注列表，应出现「签名图案（待保存固定）」
+    await win.getByTestId('btn-toggle-annotations').click();
+    await expect(win.getByTestId('annotations-panel')).toBeVisible();
+    await expect(win.getByTestId('annotation-list-item')).toHaveCount(1, { timeout: 10_000 });
+    await expect(win.getByTestId('annotations-panel')).toContainText('签名图案（待保存固定）');
+
+    // 3. 按 Ctrl+S 保存 → 签名被压平写入页面内容，批注列表中不再残留可拖动图章
+    await win.keyboard.press('Control+s');
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+    await expect(win.getByTestId('annotation-list-item')).toHaveCount(0, { timeout: 10_000 });
+
+    // 4. 添加中文文字水印与中文页码，再按 Ctrl+S 保存
+    await win.getByTestId('btn-open-watermark').click();
+    await expect(win.getByTestId('watermark-dialog')).toBeVisible();
+    await win.getByTestId('watermark-text-input').fill('开卷机密水印');
+    await win.getByTestId('btn-apply-watermark').click();
+    await expect(win.getByTestId('tab-dirty-dot')).toBeVisible({ timeout: 15_000 });
+
+    await win.getByTestId('btn-open-page-numbers').click();
+    await expect(win.getByTestId('page-number-dialog')).toBeVisible();
+    await win.getByTestId('btn-apply-page-numbers').click();
+    await expect(win.getByTestId('toast-success')).toContainText('页码已写入', { timeout: 15_000 });
+
+    await win.keyboard.press('Control+s');
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+
+    // 5. 关闭标签后重开，Ctrl+F 搜索中文水印与页码均命中
+    await win.keyboard.press('Control+w');
+    await expect(win.getByRole('heading', { name: '开卷办公' })).toBeVisible();
+    await win.getByText('contract-m3.pdf', { exact: true }).click();
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 20_000 });
+
+    await win.keyboard.press('Control+f');
+    await win.getByLabel('查找文字').fill('开卷机密水印');
+    await expect(win.getByTestId('search-counter')).not.toHaveText('0 / 0', { timeout: 15_000 });
+    await win.getByLabel('查找文字').fill('第 1 页 共 3 页');
+    await expect(win.getByTestId('search-counter')).toHaveText('1 / 1', { timeout: 15_000 });
   } finally {
     await cleanup();
     rmSync(workDir, { recursive: true, force: true });
