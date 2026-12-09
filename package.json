@@ -15,6 +15,7 @@
     "build": "npm run licenses && npm run notices && npm run build:app && electron-builder --win --publish never",
     "release": "npm run licenses && npm run notices && npm run build:app && electron-builder --win --publish always",
     "m1:child": "npm run build:app && electron . --smoke-job",
+    "m1b:memory": "node spike/m1b/multidoc_memory.ts",
     "licenses": "node tools/licenses/check.ts",
     "notices": "node tools/licenses/notices.ts",
     "test": "vitest run --exclude tests/e2e/**",

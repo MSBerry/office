@@ -143,6 +143,12 @@ EmbedPDF 3.x 仍然年轻：**锁死 3.6.0，升级前先把 M0 的 9 项重跑�
 ⚠️ 别把判据写成「8 份大文件 < 2 GB」：单份就已 914 MB，8 份必然超，那个判据等于直接否掉简单方案，
 测了也没意义。要测的是真实使用形态。spike 的数字和结论写进 M1b 的实施记录。
 
+> **2026-12-09 实测结论（见 `docs/pdf/M1B_MEMORY_SPIKE.md`）**：
+> 常见场景（8 份普通文件 + 1 份 `big-520p.pdf`）峰值 **960 MB**（8 份普通文件仅占 233 MB），
+> 极端场景（3 份 `big-520p.pdf`）峰值 **1,202 MB**，两者均低于 2 GB（补充压测到第 6 份 246 MB 大文件时达 2,172 MB 才顶破 2 GB）；
+> 且关闭文档后 wasm 线性内存基本不归还 OS（1,202 → 1,181 MB）。
+> **确定采用简单方案：后台标签不卸载 + 打开第 8 份文档时温和提示**（大文件 ≥ 100 MB 同时开超过 3 份给轻量提示，不设硬阻断）。
+
 ### 4.3 外壳不认识 PDF
 
 设计 §4 说「外壳与模块之间只约定一件事」，落成一个契约：
@@ -348,7 +354,7 @@ frameless 窗口的双击最大化、贴靠、Win11 Snap Layouts、高对比度�
 | **TypeScript 7.0.2 是 Go 重写的原生版**，还很新 | 钉死版本（M1a 实测通过，注意其已移除 `baseUrl`，`paths` 需以 `./` 开头）。若后续出诡异问题再退回 6.x 最后一版 |
 | **asar 内 wasm / Worker 能否加载** | **M1a 已实测通过（2026-12-08）**：`asar: true` 且无需 `asarUnpack`，任务进程内 EmbedPDF wasm 渲染首页耗时 280 ms（字体经 `KAIJUAN_FONT_DIR` 从 `resources/fonts/` 读取）；M1b 引入渲染进程 Web Worker 后再复核一次 |
 | frameless 下贴靠、双击最大化、Snap Layouts、高对比度 | M1a 已验自绘按钮最大化/还原与单测几何回落；Win11 Snap Layouts 在 `frame: false` 下不出属已知代价，双击/贴靠/高对比度/高 DPI 留 M1b 外壳联调时一并真机复核，必要时切 `titleBarOverlay` 或退回系统标题栏 |
-| 多文档内存（M0 单份已 914 MB） | M1b 开工 spike，判据见 §4.2 |
+| 多文档内存（M0 单份已 914 MB） | **M1b 开工 spike 已完成（2026-12-09）**：常见场景 960 MB、3 份大文件 1,202 MB，均 < 2 GB，确定「后台标签不卸载 + 打开第 8 份提示」，详单见 `docs/pdf/M1B_MEMORY_SPIKE.md` |
 | EmbedPDF 3.x 年轻，thumbnail / print 没跟到 3.x | 两者自己写；锁死 3.6.0，升级前重跑 M0 的 9 项 |
 | 单实例 + 文件关联的参数传递 | 第一次启动走 `process.argv`、后续走 `second-instance`，两条路都要测 |
 | EmbedPDF 原生运行时在 Windows 启动失败（M0 已知） | 一律显式 `runtime: { prefer: 'wasm' }`，渲染进程与任务进程都是（M0 报告「环境问题」第 1 条） |
