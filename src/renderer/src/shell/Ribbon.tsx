@@ -4,13 +4,15 @@ import type { DocumentModule } from './module.ts';
 interface RibbonProps {
   module: DocumentModule;
   onOpenFile(): void;
+  onSave(): void;
+  onSaveAs(): void;
 }
 
 /**
  * 功能区框架（标签 → 分组 → 按钮）。
- * 按 spec §2：M1b 只有「开始」一个标签，其余随 M2/M3/M4 里程碑出现。
+ * M2 拥有「开始」「页面」两个标签，批注/表单/工具随 M3/M4 里程碑出现。
  */
-export function Ribbon({ module, onOpenFile }: RibbonProps): React.JSX.Element {
+export function Ribbon({ module, onOpenFile, onSave, onSaveAs }: RibbonProps): React.JSX.Element {
   const firstTab = module.ribbonTabs[0]?.id ?? 'home';
   const [activeRibbonTab, setActiveRibbonTab] = useState(firstTab);
   const currentTab = module.ribbonTabs.some((t) => t.id === activeRibbonTab) ? activeRibbonTab : firstTab;
@@ -39,7 +41,7 @@ export function Ribbon({ module, onOpenFile }: RibbonProps): React.JSX.Element {
 
       {/* 功能区命令分组行 */}
       <div className="flex min-h-12 items-center overflow-x-auto px-3 py-1.5">
-        <Content tabId={currentTab} onOpenFile={onOpenFile} />
+        <Content tabId={currentTab} onOpenFile={onOpenFile} onSave={onSave} onSaveAs={onSaveAs} />
       </div>
     </div>
   );

@@ -41,7 +41,7 @@ export function TitleBar({ onSelectTab, onCloseTab }: TitleBarProps): React.JSX.
           <span>首页</span>
         </button>
 
-        {/* 文档标签：支持拖拽排序、中键关闭与 × 关闭 */}
+        {/* 文档标签：支持未保存圆点 •、拖拽排序、中键关闭与 × 关闭 */}
         {tabs.map((tab) => {
           const active = activeTabId === tab.id;
           return (
@@ -49,7 +49,8 @@ export function TitleBar({ onSelectTab, onCloseTab }: TitleBarProps): React.JSX.
               key={tab.id}
               draggable
               data-testid={`tab-doc-${tab.id}`}
-              title={tab.path}
+              data-dirty={tab.dirty ? 'true' : 'false'}
+              title={tab.dirty ? `${tab.path}（有未保存改动）` : tab.path}
               onDragStart={(e) => {
                 setDraggingId(tab.id);
                 e.dataTransfer.effectAllowed = 'move';
@@ -76,13 +77,23 @@ export function TitleBar({ onSelectTab, onCloseTab }: TitleBarProps): React.JSX.
                 }
               }}
               onClick={() => onSelectTab(tab.id)}
-              className={`group flex h-8 max-w-52 min-w-28 shrink-0 cursor-pointer items-center gap-1.5 rounded-t px-2.5 text-xs transition-colors ${
+              className={`group flex h-8 max-w-56 min-w-28 shrink-0 cursor-pointer items-center gap-1.5 rounded-t px-2.5 text-xs transition-colors ${
                 active
                   ? 'bg-white font-medium text-zinc-900 shadow-xs'
                   : 'text-zinc-600 hover:bg-zinc-300/60 hover:text-zinc-900'
               } ${draggingId === tab.id ? 'opacity-50' : ''}`}
             >
-              <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-red-500/80" aria-hidden="true" />
+              {tab.dirty ? (
+                <span
+                  data-testid="tab-dirty-dot"
+                  className="shrink-0 text-sm leading-none font-bold text-blue-600"
+                  title="有未保存改动"
+                >
+                  •
+                </span>
+              ) : (
+                <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-red-500/80" aria-hidden="true" />
+              )}
               <span className="truncate">{tab.name}</span>
               <button
                 type="button"

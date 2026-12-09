@@ -1,23 +1,39 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Engine, HostFetch } from '@embedpdf/core';
+import { useHistory } from '@embedpdf/react/history';
 import { Viewer, useDocuments } from '@embedpdf/react/runtime';
 import { useStage } from '@embedpdf/react/stage';
+import type { RecoverySnapshot } from '@shared/ipc.ts';
 import { createPdfEngine } from '@renderer/modules/pdf/engine.ts';
 import { pdfModule } from '@renderer/modules/pdf/PdfModule.tsx';
 import { createPdfPlugins } from '@renderer/modules/pdf/plugins.ts';
 import { AboutDialog } from './AboutDialog.tsx';
 import { HomePage } from './HomePage.tsx';
+import { MergeDialog } from './MergeDialog.tsx';
 import type { DocumentModule } from './module.ts';
 import { Ribbon } from './Ribbon.tsx';
+import {
+  QuitChecklistDialog,
+  SaveChoiceDialog,
+  type QuitChecklistState,
+  type SaveChoiceDialogState,
+} from './SaveDialogs.tsx';
 import { StatusBar } from './StatusBar.tsx';
 import { useShellStore } from './store.ts';
 import { TitleBar } from './TitleBar.tsx';
 
 const MODULES: readonly DocumentModule[] = [pdfModule];
+const RECOVERY_INTERVAL_MS = 180_000; // 设计 §6：有未保存改动每 3 分钟写一次崩溃恢复副本
 
 function resolveModuleForPath(path: string): DocumentModule | undefined {
   const lower = path.toLowerCase();
   return MODULES.find((m) => m.extensions.some((ext) => lower.endsWith(ext)));
+}
+
+function isEditableFocus(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
 /**
@@ -29,21 +45,96 @@ const hostFetch: HostFetch = (url, init) => window.fetch(url, { signal: init.sig
 function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string[]> }): React.JSX.Element {
   const documents = useDocuments();
   const stage = useStage();
+  const history = useHistory();
 
   const tabs = useShellStore((s) => s.tabs);
   const activeTabId = useShellStore((s) => s.activeTabId);
   const noticeBanner = useShellStore((s) => s.noticeBanner);
   const toastError = useShellStore((s) => s.toastError);
+  const toastSuccess = useShellStore((s) => s.toastSuccess);
+  const recoveryList = useShellStore((s) => s.recoveryList);
   const setRecent = useShellStore((s) => s.setRecent);
   const setActiveTab = useShellStore((s) => s.setActiveTab);
   const addOrActivateTab = useShellStore((s) => s.addOrActivateTab);
   const removeTab = useShellStore((s) => s.removeTab);
+  const markTabSaved = useShellStore((s) => s.markTabSaved);
   const setSearchOpen = useShellStore((s) => s.setSearchOpen);
   const setPrintOpen = useShellStore((s) => s.setPrintOpen);
   const dismissNotice = useShellStore((s) => s.dismissNotice);
   const setToastError = useShellStore((s) => s.setToastError);
+  const setToastSuccess = useShellStore((s) => s.setToastSuccess);
+  const removeRecoveryItem = useShellStore((s) => s.removeRecoveryItem);
 
   const [dragOver, setDragOver] = useState(false);
+  const [saveDialog, setSaveDialog] = useState<SaveChoiceDialogState | null>(null);
+  const [quitState, setQuitState] = useState<QuitChecklistState | null>(null);
+
+  // 自动淡出成功提示条
+  useEffect(() => {
+    if (toastSuccess === null) return;
+    const timer = setTimeout(() => setToastSuccess(null), 3500);
+    return () => clearTimeout(timer);
+  }, [setToastSuccess, toastSuccess]);
+
+  const askSignatureChoice = useCallback(
+    (tabName: string): Promise<'overwrite' | 'save-as' | 'cancel'> =>
+      new Promise((resolve) => {
+        setSaveDialog({
+          kind: 'signature',
+          tabName,
+          resolve: (choice) => {
+            setSaveDialog(null);
+            resolve(choice);
+          },
+        });
+      }),
+    [],
+  );
+
+  const askConflictChoice = useCallback(
+    (tabName: string): Promise<'overwrite' | 'save-as' | 'cancel'> =>
+      new Promise((resolve) => {
+        setSaveDialog({
+          kind: 'conflict',
+          tabName,
+          resolve: (choice) => {
+            setSaveDialog(null);
+            resolve(choice);
+          },
+        });
+      }),
+    [],
+  );
+
+  const askLockedChoice = useCallback(
+    (tabName: string): Promise<'save-as' | 'cancel'> =>
+      new Promise((resolve) => {
+        setSaveDialog({
+          kind: 'locked',
+          tabName,
+          resolve: (choice) => {
+            setSaveDialog(null);
+            resolve(choice);
+          },
+        });
+      }),
+    [],
+  );
+
+  const askCloseTabChoice = useCallback(
+    (tabName: string): Promise<'save' | 'discard' | 'cancel'> =>
+      new Promise((resolve) => {
+        setSaveDialog({
+          kind: 'close-tab',
+          tabName,
+          resolve: (choice) => {
+            setSaveDialog(null);
+            resolve(choice);
+          },
+        });
+      }),
+    [],
+  );
 
   const openPath = useCallback(
     async (rawPath: string): Promise<void> => {
@@ -63,6 +154,8 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           url: auth.url,
           token: auth.token,
           sizeBytes: auth.sizeBytes,
+          mtimeMs: auth.mtimeMs,
+          hasSignature: auth.hasSignature,
         });
         if (existed) {
           documents.setActive(tab.id);
@@ -84,6 +177,50 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     [addOrActivateTab, documents, setRecent, setToastError],
   );
 
+  const restoreRecoverySnapshot = useCallback(
+    async (snap: RecoverySnapshot): Promise<void> => {
+      try {
+        const auth = await window.kaijuan.recovery.authorize(snap.backupPath, snap.originalPath);
+        const { existed, tab } = addOrActivateTab({
+          id: auth.token,
+          kind: 'pdf',
+          path: auth.path,
+          name: auth.name,
+          url: auth.url,
+          token: auth.token,
+          sizeBytes: auth.sizeBytes,
+          mtimeMs: auth.mtimeMs,
+          hasSignature: auth.hasSignature,
+          dirty: true,
+          structuralDirty: snap.structuralEdit,
+          editDepth: 1,
+          savedDepth: -1,
+          recoveryDocId: snap.docId,
+        });
+        if (existed) {
+          documents.setActive(tab.id);
+        } else {
+          void documents
+            .open({ kind: 'url', url: auth.url, id: tab.id }, { name: auth.name, activate: true })
+            .catch(() => {});
+        }
+        removeRecoveryItem(snap.docId);
+        setToastSuccess(`已恢复「${snap.name}」，请确认内容后按 Ctrl+S 保存。`);
+      } catch (err) {
+        setToastError(`恢复副本失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [addOrActivateTab, documents, removeRecoveryItem, setToastError, setToastSuccess],
+  );
+
+  const discardRecoverySnapshot = useCallback(
+    async (docId: string): Promise<void> => {
+      await window.kaijuan.recovery.remove(docId);
+      removeRecoveryItem(docId);
+    },
+    [removeRecoveryItem],
+  );
+
   const openDialog = useCallback(async (): Promise<void> => {
     const picked = await window.kaijuan.dialog.openFile();
     if (picked !== undefined) await openPath(picked);
@@ -99,12 +236,135 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     [documents, setActiveTab],
   );
 
-  const closeTab = useCallback(
+  /**
+   * 完整保存逻辑（设计 §6）：
+   * - 动过页面结构走 rewrite，否则走 incremental（保留原有字节与数字签名）；
+   * - 动过页面结构且原文件含数字签名 → 保存前弹窗提醒签名会失效；
+   * - 外部修改冲突 → 弹窗选择覆盖/另存为；
+   * - 文件被占用（EBUSY/EPERM）→ 弹窗引导另存为；
+   * - 保存成功后更新 fileStamp、清脏标并删除崩溃恢复副本。
+   */
+  const saveTab = useCallback(
+    async (tabId: string, options: { saveAs?: boolean } = {}): Promise<boolean> => {
+      const tab = useShellStore.getState().tabs.find((t) => t.id === tabId);
+      if (tab === undefined) return false;
+      setToastError(null);
+
+      const structural = Boolean(tab.structuralDirty);
+      let useSaveAs = Boolean(options.saveAs);
+
+      if (!useSaveAs && structural && tab.hasSignature) {
+        const sigChoice = await askSignatureChoice(tab.name);
+        if (sigChoice === 'cancel') return false;
+        if (sigChoice === 'save-as') useSaveAs = true;
+      }
+
+      let bytes: Uint8Array;
+      try {
+        bytes = await documents.download(tab.id, { mode: structural ? 'rewrite' : 'incremental' });
+      } catch (err) {
+        setToastError(`导出文档失败：${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      }
+
+      const cleanupRecovery = async (): Promise<void> => {
+        await window.kaijuan.recovery.remove(tab.id).catch(() => {});
+        if (tab.recoveryDocId !== undefined && tab.recoveryDocId !== tab.id) {
+          await window.kaijuan.recovery.remove(tab.recoveryDocId).catch(() => {});
+        }
+      };
+
+      const doSaveAs = async (): Promise<boolean> => {
+        const res = await window.kaijuan.files.saveAs({
+          bytes,
+          defaultPath: tab.path,
+          title: '另存为 PDF',
+        });
+        if (!res.ok) {
+          if (!('cancelled' in res)) setToastError(`另存为失败：${res.error}`);
+          return false;
+        }
+        markTabSaved(tab.id, {
+          path: res.path,
+          name: res.name,
+          stamp: res.stamp,
+          clearSignature: structural,
+        });
+        await cleanupRecovery();
+        setRecent(await window.kaijuan.recent.list());
+        setToastSuccess(`已保存到 ${res.name}`);
+        return true;
+      };
+
+      if (useSaveAs) {
+        return doSaveAs();
+      }
+
+      const expectedStamp =
+        tab.mtimeMs !== undefined ? { mtimeMs: tab.mtimeMs, size: tab.sizeBytes } : undefined;
+      let res = await window.kaijuan.files.save({
+        path: tab.path,
+        bytes,
+        expectedStamp,
+        force: false,
+      });
+
+      if (!res.ok && res.reason === 'external-conflict') {
+        const choice = await askConflictChoice(tab.name);
+        if (choice === 'cancel') return false;
+        if (choice === 'save-as') return doSaveAs();
+        res = await window.kaijuan.files.save({
+          path: tab.path,
+          bytes,
+          force: true,
+        });
+      }
+
+      if (!res.ok && res.reason === 'locked') {
+        const choice = await askLockedChoice(tab.name);
+        if (choice === 'cancel') return false;
+        return doSaveAs();
+      }
+
+      if (!res.ok) {
+        const errMsg = 'error' in res ? res.error : res.reason;
+        setToastError(`保存失败：${errMsg}`);
+        return false;
+      }
+
+      markTabSaved(tab.id, {
+        path: res.path,
+        name: res.name,
+        stamp: res.stamp,
+        clearSignature: structural,
+      });
+      await cleanupRecovery();
+      setRecent(await window.kaijuan.recent.list());
+      setToastSuccess(`已保存「${res.name}」`);
+      return true;
+    },
+    [
+      askConflictChoice,
+      askLockedChoice,
+      askSignatureChoice,
+      documents,
+      markTabSaved,
+      setRecent,
+      setToastError,
+      setToastSuccess,
+    ],
+  );
+
+  const closeTabImmediate = useCallback(
     (id: string): void => {
       const removed = removeTab(id);
       if (removed === undefined) return;
       void documents.close(removed.id).catch(() => {});
       window.kaijuan.files.revoke(removed.token);
+      void window.kaijuan.recovery.remove(removed.id).catch(() => {});
+      if (removed.recoveryDocId !== undefined && removed.recoveryDocId !== removed.id) {
+        void window.kaijuan.recovery.remove(removed.recoveryDocId).catch(() => {});
+      }
       const nextActive = useShellStore.getState().activeTabId;
       if (nextActive !== 'home') {
         documents.setActive(nextActive);
@@ -112,6 +372,105 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     },
     [documents, removeTab],
   );
+
+  const requestCloseTab = useCallback(
+    async (id: string): Promise<void> => {
+      const tab = useShellStore.getState().tabs.find((t) => t.id === id);
+      if (tab === undefined) return;
+      if (!tab.dirty) {
+        closeTabImmediate(id);
+        return;
+      }
+      const choice = await askCloseTabChoice(tab.name);
+      if (choice === 'cancel') return;
+      if (choice === 'discard') {
+        closeTabImmediate(id);
+        return;
+      }
+      const saved = await saveTab(id);
+      if (saved) closeTabImmediate(id);
+    },
+    [askCloseTabChoice, closeTabImmediate, saveTab],
+  );
+
+  // 拦截窗口关闭请求（设计 §6：无未保存改动直接退出；有多份未保存时弹多文档确认清单）
+  useEffect(() => {
+    return window.kaijuan.window.onCloseRequest(() => {
+      const dirtyTabs = useShellStore.getState().tabs.filter((t) => t.dirty);
+      if (dirtyTabs.length === 0) {
+        window.kaijuan.window.forceClose();
+        return;
+      }
+      setQuitState({
+        dirtyTabs,
+        busy: false,
+        onCancel: () => setQuitState(null),
+        onDiscardAll: () => {
+          void (async () => {
+            const allTabs = useShellStore.getState().tabs;
+            for (const t of allTabs) {
+              await window.kaijuan.recovery.remove(t.id).catch(() => {});
+              if (t.recoveryDocId !== undefined) {
+                await window.kaijuan.recovery.remove(t.recoveryDocId).catch(() => {});
+              }
+            }
+            window.kaijuan.window.forceClose();
+          })();
+        },
+        onSaveSelected: (selectedIds) => {
+          setQuitState((prev) => (prev === null ? null : { ...prev, busy: true }));
+          void (async () => {
+            const selectedSet = new Set(selectedIds);
+            for (const tab of dirtyTabs) {
+              if (selectedSet.has(tab.id)) {
+                const ok = await saveTab(tab.id);
+                if (!ok) {
+                  setQuitState((prev) => (prev === null ? null : { ...prev, busy: false }));
+                  return;
+                }
+              } else {
+                await window.kaijuan.recovery.remove(tab.id).catch(() => {});
+                if (tab.recoveryDocId !== undefined) {
+                  await window.kaijuan.recovery.remove(tab.recoveryDocId).catch(() => {});
+                }
+              }
+            }
+            window.kaijuan.window.forceClose();
+          })();
+        },
+      });
+    });
+  }, [saveTab]);
+
+  // 崩溃恢复定时备份（设计 §6：每 3 分钟把所有未保存文档写入 userData/recovery/）
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const dirtyTabs = useShellStore.getState().tabs.filter((t) => t.dirty);
+      if (dirtyTabs.length === 0) return;
+      void (async () => {
+        for (const tab of dirtyTabs) {
+          try {
+            const bytes = await documents.download(tab.id, {
+              mode: tab.structuralDirty ? 'rewrite' : 'incremental',
+            });
+            await window.kaijuan.recovery.save({
+              meta: {
+                docId: tab.id,
+                originalPath: tab.path,
+                name: tab.name,
+                savedAt: Date.now(),
+                structuralEdit: Boolean(tab.structuralDirty),
+              },
+              bytes,
+            });
+          } catch {
+            // 后台自动备份失败不打断用户
+          }
+        }
+      })();
+    }, RECOVERY_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [documents]);
 
   // 引擎就绪后，消费启动参数或早期双击送来的文件路径，并持续监听 second-instance
   useEffect(() => {
@@ -124,7 +483,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     });
   }, [openPath, pendingPaths]);
 
-  // 全局快捷键：Ctrl+O / Ctrl+F / Ctrl+P / Ctrl+W / Ctrl+± / Ctrl+0
+  // 全局快捷键：Ctrl+O / Ctrl+S / Ctrl+Shift+S / Ctrl+Z / Ctrl+Y / Ctrl+F / Ctrl+P / Ctrl+W / Ctrl+± / Ctrl+0
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (!(e.ctrlKey || e.metaKey)) return;
@@ -136,7 +495,17 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       }
       const curTabId = useShellStore.getState().activeTabId;
       if (curTabId === 'home') return;
-      if (key === 'f') {
+      if (key === 's') {
+        e.preventDefault();
+        void saveTab(curTabId, { saveAs: e.shiftKey });
+      } else if (key === 'z' && !isEditableFocus(e.target)) {
+        e.preventDefault();
+        if (e.shiftKey) history.redo();
+        else history.undo();
+      } else if (key === 'y' && !isEditableFocus(e.target)) {
+        e.preventDefault();
+        history.redo();
+      } else if (key === 'f') {
         e.preventDefault();
         setSearchOpen(true);
       } else if (key === 'p') {
@@ -144,7 +513,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         setPrintOpen(true);
       } else if (key === 'w') {
         e.preventDefault();
-        closeTab(curTabId);
+        void requestCloseTab(curTabId);
       } else if (key === '=' || key === '+') {
         e.preventDefault();
         stage.zoomIn();
@@ -158,7 +527,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [closeTab, openDialog, setPrintOpen, setSearchOpen, stage]);
+  }, [history, openDialog, requestCloseTab, saveTab, setPrintOpen, setSearchOpen, stage]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const activeModule = activeTab === undefined ? undefined : resolveModuleForPath(activeTab.path);
@@ -186,13 +555,54 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         }
       }}
     >
-      <TitleBar onSelectTab={selectTab} onCloseTab={closeTab} />
+      <TitleBar onSelectTab={selectTab} onCloseTab={(id) => void requestCloseTab(id)} />
 
-      {activeModule !== undefined && <Ribbon module={activeModule} onOpenFile={() => void openDialog()} />}
+      {activeModule !== undefined && activeTab !== undefined && (
+        <Ribbon
+          module={activeModule}
+          onOpenFile={() => void openDialog()}
+          onSave={() => void saveTab(activeTab.id)}
+          onSaveAs={() => void saveTab(activeTab.id, { saveAs: true })}
+        />
+      )}
+
+      {/* 崩溃恢复横幅 */}
+      {recoveryList.length > 0 && (
+        <div
+          data-testid="recovery-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-900"
+        >
+          <span>检测到上次异常退出前有 {recoveryList.length} 份未保存的文档副本：</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {recoveryList.map((snap) => (
+              <span
+                key={snap.docId}
+                className="inline-flex items-center gap-1.5 rounded border border-blue-200 bg-white px-2 py-0.5"
+              >
+                <span className="max-w-40 truncate font-medium">{snap.name}</span>
+                <button
+                  type="button"
+                  onClick={() => void restoreRecoverySnapshot(snap)}
+                  className="font-medium text-blue-700 hover:underline"
+                >
+                  恢复
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void discardRecoverySnapshot(snap.docId)}
+                  className="text-zinc-400 hover:text-red-600"
+                >
+                  丢弃
+                </button>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 8 标签 / 大文件温和提示条 */}
       {noticeBanner !== null && (
-        <div className="flex shrink-0 items-center justify-between bg-amber-50 px-4 py-1.5 text-xs text-amber-800 border-b border-amber-200">
+        <div className="flex shrink-0 items-center justify-between border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs text-amber-800">
           <span>{noticeBanner}</span>
           <button
             type="button"
@@ -206,12 +616,29 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
 
       {/* 可预期错误提示条 */}
       {toastError !== null && (
-        <div className="flex shrink-0 items-center justify-between bg-red-50 px-4 py-1.5 text-xs text-red-700 border-b border-red-200">
+        <div className="flex shrink-0 items-center justify-between border-b border-red-200 bg-red-50 px-4 py-1.5 text-xs text-red-700">
           <span>{toastError}</span>
           <button
             type="button"
             onClick={() => setToastError(null)}
             className="rounded px-2 py-0.5 text-red-700 hover:bg-red-100"
+          >
+            关闭
+          </button>
+        </div>
+      )}
+
+      {/* 操作成功提示条 */}
+      {toastSuccess !== null && (
+        <div
+          data-testid="toast-success"
+          className="flex shrink-0 items-center justify-between border-b border-emerald-200 bg-emerald-50 px-4 py-1.5 text-xs text-emerald-800"
+        >
+          <span>{toastSuccess}</span>
+          <button
+            type="button"
+            onClick={() => setToastSuccess(null)}
+            className="rounded px-2 py-0.5 text-emerald-700 hover:bg-emerald-100"
           >
             关闭
           </button>
@@ -227,7 +654,12 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
             onClearMissingRecent={() => void window.kaijuan.recent.clearMissing().then(setRecent)}
           />
         ) : (
-          <ActiveDocView key={activeTab.id} docId={activeTab.id} path={activeTab.path} />
+          <ActiveDocView
+            key={activeTab.id}
+            docId={activeTab.id}
+            path={activeTab.path}
+            onOpenPath={(p) => void openPath(p)}
+          />
         )}
 
         {dragOver && (
@@ -239,6 +671,9 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
 
       <StatusBar module={activeModule} />
       <AboutDialog />
+      <MergeDialog onOpenPath={(p) => void openPath(p)} />
+      <SaveChoiceDialog dialog={saveDialog} />
+      <QuitChecklistDialog state={quitState} />
     </div>
   );
 }
@@ -247,6 +682,7 @@ export function App(): React.JSX.Element {
   const setAppInfo = useShellStore((s) => s.setAppInfo);
   const setUpdaterStatus = useShellStore((s) => s.setUpdaterStatus);
   const setRecent = useShellStore((s) => s.setRecent);
+  const setRecoveryList = useShellStore((s) => s.setRecoveryList);
 
   const [engine, setEngine] = useState<Engine>();
   const [bootError, setBootError] = useState<string>();
@@ -268,13 +704,15 @@ export function App(): React.JSX.Element {
 
     void (async () => {
       try {
-        const [info, recent] = await Promise.all([
+        const [info, recent, recoveries] = await Promise.all([
           window.kaijuan.app.info(),
           window.kaijuan.recent.list(),
+          window.kaijuan.recovery.list(),
         ]);
         if (cancelled) return;
         setAppInfo(info);
         setRecent(recent);
+        setRecoveryList(recoveries);
         const created = await createPdfEngine(info.fontUrl);
         if (cancelled) {
           await created.destroy();
@@ -296,7 +734,7 @@ export function App(): React.JSX.Element {
       offStatus();
       if (owned !== undefined) void owned.destroy();
     };
-  }, [setAppInfo, setRecent, setUpdaterStatus]);
+  }, [setAppInfo, setRecent, setRecoveryList, setUpdaterStatus]);
 
   if (bootError !== undefined) {
     return (

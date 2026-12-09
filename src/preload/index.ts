@@ -8,10 +8,16 @@ import type {
   PrintImagesRequest,
   PrintResult,
   RecentItem,
+  RecoverySaveRequest,
+  RecoverySnapshot,
+  SaveAsRequest,
+  SaveAsResult,
+  SaveFileRequest,
+  SaveFileResult,
   UpdaterStatus,
   WindowState,
 } from '../shared/ipc.ts';
-import type { JobRequest, JobResult } from '../shared/jobs.ts';
+import type { JobProgress, JobRequest, JobResult } from '../shared/jobs.ts';
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T): void => cb(payload);
@@ -26,7 +32,15 @@ const api: KaijuanApi = {
     minimize: () => ipcRenderer.send(CH.windowMinimize),
     maximizeToggle: () => ipcRenderer.send(CH.windowMaximizeToggle),
     close: () => ipcRenderer.send(CH.windowClose),
+    forceClose: () => ipcRenderer.send(CH.windowForceClose),
     onState: (cb) => subscribe<WindowState>(CH.windowState, cb),
+    onCloseRequest: (cb) => {
+      const listener = (): void => cb();
+      ipcRenderer.on(CH.appCloseRequest, listener);
+      return () => {
+        ipcRenderer.off(CH.appCloseRequest, listener);
+      };
+    },
   },
   app: {
     info: () => ipcRenderer.invoke(CH.appInfo) as Promise<AppInfo>,
@@ -39,11 +53,21 @@ const api: KaijuanApi = {
   },
   dialog: {
     openFile: () => ipcRenderer.invoke(CH.dialogOpenFile) as Promise<string | undefined>,
+    openFiles: (title) => ipcRenderer.invoke(CH.dialogOpenFiles, title) as Promise<string[]>,
+    saveFile: (defaultPath, title) =>
+      ipcRenderer.invoke(CH.dialogSaveFile, defaultPath, title) as Promise<string | undefined>,
+    openDirectory: (defaultPath, title) =>
+      ipcRenderer.invoke(CH.dialogOpenDirectory, defaultPath, title) as Promise<string | undefined>,
   },
   files: {
     authorize: (path) => ipcRenderer.invoke(CH.fileAuthorize, path) as Promise<AuthorizedFile>,
     revoke: (token) => ipcRenderer.send(CH.fileRevoke, token),
     pathForFile: (file) => webUtils.getPathForFile(file),
+    save: (request: SaveFileRequest) => ipcRenderer.invoke(CH.fileSave, request) as Promise<SaveFileResult>,
+    saveAs: (request: SaveAsRequest) => ipcRenderer.invoke(CH.fileSaveAs, request) as Promise<SaveAsResult>,
+    readBytes: (path) => ipcRenderer.invoke(CH.fileReadBytes, path) as Promise<Uint8Array>,
+    defaultDerivedPath: (sourcePath, operation) =>
+      ipcRenderer.invoke(CH.fileDefaultDerivedPath, sourcePath, operation) as Promise<string>,
   },
   recent: {
     list: () => ipcRenderer.invoke(CH.recentList) as Promise<RecentItem[]>,
@@ -62,6 +86,15 @@ const api: KaijuanApi = {
   },
   jobs: {
     run: (request: JobRequest) => ipcRenderer.invoke(CH.jobsRun, request) as Promise<JobResult>,
+    cancel: (jobId: string) => ipcRenderer.invoke(CH.jobsCancel, jobId) as Promise<boolean>,
+    onProgress: (cb) => subscribe<JobProgress>(CH.jobsProgress, cb),
+  },
+  recovery: {
+    save: (request: RecoverySaveRequest) => ipcRenderer.invoke(CH.recoverySave, request) as Promise<RecoverySnapshot>,
+    remove: (docId: string) => ipcRenderer.invoke(CH.recoveryRemove, docId) as Promise<void>,
+    list: () => ipcRenderer.invoke(CH.recoveryList) as Promise<RecoverySnapshot[]>,
+    authorize: (backupPath: string, originalPath: string) =>
+      ipcRenderer.invoke(CH.recoveryAuthorize, backupPath, originalPath) as Promise<AuthorizedFile>,
   },
   onOpenFile: (cb) => subscribe<string>(CH.openFile, cb),
 };

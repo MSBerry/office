@@ -1,19 +1,28 @@
 // 主进程与渲染进程之间的全部约定。通道名只在这里出现，别在各处写字面量。
-import type { JobRequest, JobResult } from './jobs.ts';
+import type { JobProgress, JobRequest, JobResult } from './jobs.ts';
 
 export const CH = {
   windowMinimize: 'window:minimize',
   windowMaximizeToggle: 'window:maximizeToggle',
   windowClose: 'window:close',
+  windowForceClose: 'window:forceClose',
   windowState: 'window:state',
+  appCloseRequest: 'app:closeRequest',
   appInfo: 'app:info',
   appNotices: 'app:notices',
   updaterCheck: 'updater:check',
   updaterInstall: 'updater:install',
   updaterStatus: 'updater:status',
   dialogOpenFile: 'dialog:openFile',
+  dialogOpenFiles: 'dialog:openFiles',
+  dialogSaveFile: 'dialog:saveFile',
+  dialogOpenDirectory: 'dialog:openDirectory',
   fileAuthorize: 'file:authorize',
   fileRevoke: 'file:revoke',
+  fileSave: 'file:save',
+  fileSaveAs: 'file:saveAs',
+  fileReadBytes: 'file:readBytes',
+  fileDefaultDerivedPath: 'file:defaultDerivedPath',
   recentList: 'recent:list',
   recentRemove: 'recent:remove',
   recentClearMissing: 'recent:clearMissing',
@@ -22,6 +31,12 @@ export const CH = {
   logRevealFolder: 'log:revealFolder',
   shellOpenPath: 'shell:openPath',
   jobsRun: 'jobs:run',
+  jobsCancel: 'jobs:cancel',
+  jobsProgress: 'jobs:progress',
+  recoverySave: 'recovery:save',
+  recoveryRemove: 'recovery:remove',
+  recoveryList: 'recovery:list',
+  recoveryAuthorize: 'recovery:authorize',
   openFile: 'open-file',
 } as const;
 
@@ -48,6 +63,11 @@ export type UpdaterStatus =
   | { kind: 'downloaded'; version: string }
   | { kind: 'error'; message: string };
 
+export interface FileStamp {
+  mtimeMs: number;
+  size: number;
+}
+
 /** file:authorize 的结果。url 就是渲染进程可以直接 fetch 的那个地址。 */
 export interface AuthorizedFile {
   url: string;
@@ -55,6 +75,49 @@ export interface AuthorizedFile {
   path: string;
   name: string;
   sizeBytes: number;
+  mtimeMs: number;
+  hasSignature: boolean;
+}
+
+export interface SaveFileRequest {
+  path: string;
+  bytes: Uint8Array;
+  expectedStamp?: FileStamp;
+  force?: boolean;
+}
+
+export type SaveFileResult =
+  | { ok: true; path: string; name: string; stamp: FileStamp }
+  | { ok: false; reason: 'external-conflict'; currentStamp: FileStamp }
+  | { ok: false; reason: 'locked'; error: string }
+  | { ok: false; reason: 'io-error'; error: string };
+
+export interface SaveAsRequest {
+  bytes: Uint8Array;
+  defaultPath?: string;
+  title?: string;
+}
+
+export type SaveAsResult =
+  | { ok: true; path: string; name: string; stamp: FileStamp }
+  | { ok: false; cancelled: true }
+  | { ok: false; reason: 'locked' | 'io-error'; error: string };
+
+export interface RecoveryMeta {
+  docId: string;
+  originalPath: string;
+  name: string;
+  savedAt: number;
+  structuralEdit: boolean;
+}
+
+export interface RecoverySnapshot extends RecoveryMeta {
+  backupPath: string;
+}
+
+export interface RecoverySaveRequest {
+  meta: RecoveryMeta;
+  bytes: Uint8Array;
 }
 
 export interface RecentItem {
@@ -85,7 +148,9 @@ export interface KaijuanApi {
     minimize(): void;
     maximizeToggle(): void;
     close(): void;
+    forceClose(): void;
     onState(cb: (state: WindowState) => void): () => void;
+    onCloseRequest(cb: () => void): () => void;
   };
   app: {
     info(): Promise<AppInfo>;
@@ -98,11 +163,18 @@ export interface KaijuanApi {
   };
   dialog: {
     openFile(): Promise<string | undefined>;
+    openFiles(title?: string): Promise<string[]>;
+    saveFile(defaultPath?: string, title?: string): Promise<string | undefined>;
+    openDirectory(defaultPath?: string, title?: string): Promise<string | undefined>;
   };
   files: {
     authorize(path: string): Promise<AuthorizedFile>;
     revoke(token: string): void;
     pathForFile(file: File): string;
+    save(request: SaveFileRequest): Promise<SaveFileResult>;
+    saveAs(request: SaveAsRequest): Promise<SaveAsResult>;
+    readBytes(path: string): Promise<Uint8Array>;
+    defaultDerivedPath(sourcePath: string, operation: string): Promise<string>;
   };
   recent: {
     list(): Promise<RecentItem[]>;
@@ -121,6 +193,14 @@ export interface KaijuanApi {
   };
   jobs: {
     run(request: JobRequest): Promise<JobResult>;
+    cancel(jobId: string): Promise<boolean>;
+    onProgress(cb: (progress: JobProgress) => void): () => void;
+  };
+  recovery: {
+    save(request: RecoverySaveRequest): Promise<RecoverySnapshot>;
+    remove(docId: string): Promise<void>;
+    list(): Promise<RecoverySnapshot[]>;
+    authorize(backupPath: string, originalPath: string): Promise<AuthorizedFile>;
   };
   onOpenFile(cb: (path: string) => void): () => void;
 }
