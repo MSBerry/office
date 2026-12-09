@@ -1,17 +1,34 @@
 import { BrowserWindow, app, dialog, ipcMain, shell } from 'electron';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { CH } from '../shared/ipc.ts';
-import type { AppInfo, AuthorizedFile, PrintImagesRequest, PrintResult, RecentItem } from '../shared/ipc.ts';
+import type {
+  AppInfo,
+  AuthorizedFile,
+  PrintImagesRequest,
+  PrintResult,
+  RecentItem,
+  RecoverySaveRequest,
+  RecoverySnapshot,
+  SaveAsRequest,
+  SaveAsResult,
+  SaveFileRequest,
+  SaveFileResult,
+} from '../shared/ipc.ts';
 import type { JobRequest, JobResult } from '../shared/jobs.ts';
+import { atomicWriteFile, readFileStamp } from './atomic-write.ts';
 import type { AuthorizedFiles } from './authorized-files.ts';
-import { runJob } from './jobs.ts';
+import { cancelJob, runJob } from './jobs.ts';
 import type { Logger } from './logger.ts';
+import { defaultDerivedPath } from './output-path.ts';
+import { pdfHasSignature } from './pdf-signature.ts';
 import { printRenderedImages } from './print.ts';
 import { FILE_SCHEME } from './protocol.ts';
 import { addRecent, removeRecent } from './recent.ts';
+import { listRecoverySnapshots, removeRecoverySnapshot, writeRecoverySnapshot } from './recovery.ts';
 import * as store from './store.ts';
 import { checkForUpdates, quitAndInstall, updaterUsable } from './updater.ts';
+import { forceCloseWindow } from './window.ts';
 
 export interface IpcDeps {
   files: AuthorizedFiles;
@@ -40,6 +57,26 @@ function noticesPath(): string {
     : join(__dirname, '../../THIRD_PARTY_NOTICES.md');
 }
 
+function recoveryDir(): string {
+  return join(app.getPath('userData'), 'recovery');
+}
+
+function toUint8Array(data: unknown): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  throw new Error('需要二进制数据（Uint8Array）');
+}
+
+function detectSignatureSafe(filePath: string): boolean {
+  try {
+    const bytes = readFileSync(filePath);
+    return pdfHasSignature(bytes);
+  } catch {
+    return false;
+  }
+}
+
 export function registerIpc(deps: IpcDeps): void {
   const { files, log, logDir } = deps;
 
@@ -56,6 +93,7 @@ export function registerIpc(deps: IpcDeps): void {
     else win.maximize();
   });
   ipcMain.on(CH.windowClose, () => deps.window()?.close());
+  ipcMain.on(CH.windowForceClose, () => forceCloseWindow(deps.window()));
 
   ipcMain.handle(CH.appInfo, (): AppInfo => ({
     version: app.getVersion(),
@@ -82,6 +120,36 @@ export function registerIpc(deps: IpcDeps): void {
     return result.canceled ? undefined : result.filePaths[0];
   });
 
+  ipcMain.handle(CH.dialogOpenFiles, async (_e, title: unknown): Promise<string[]> => {
+    const result = await dialog.showOpenDialog({
+      title: typeof title === 'string' && title !== '' ? title : '选择 PDF 文件',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+    });
+    return result.canceled ? [] : result.filePaths;
+  });
+
+  ipcMain.handle(CH.dialogSaveFile, async (_e, defaultPath: unknown, title: unknown): Promise<string | undefined> => {
+    const result = await dialog.showSaveDialog({
+      title: typeof title === 'string' && title !== '' ? title : '保存 PDF 文件',
+      defaultPath: typeof defaultPath === 'string' && defaultPath !== '' ? defaultPath : undefined,
+      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+    });
+    return result.canceled ? undefined : result.filePath;
+  });
+
+  ipcMain.handle(
+    CH.dialogOpenDirectory,
+    async (_e, defaultPath: unknown, title: unknown): Promise<string | undefined> => {
+      const result = await dialog.showOpenDialog({
+        title: typeof title === 'string' && title !== '' ? title : '选择输出文件夹',
+        defaultPath: typeof defaultPath === 'string' && defaultPath !== '' ? defaultPath : undefined,
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+  );
+
   ipcMain.handle(CH.fileAuthorize, (_e, path: unknown): AuthorizedFile => {
     if (typeof path !== 'string' || path === '') throw new Error('授权需要一个文件路径');
     // 先解成绝对真实路径（解符号链接）再入表，免得同一文件有多种写法
@@ -89,6 +157,7 @@ export function registerIpc(deps: IpcDeps): void {
     const stat = statSync(real);
     const token = files.authorize(real);
     noteOpened(real);
+    const hasSignature = detectSignatureSafe(real);
     log.info(`授权读取 ${real}`);
     return {
       url: `${FILE_SCHEME}://${token}`,
@@ -96,6 +165,8 @@ export function registerIpc(deps: IpcDeps): void {
       path: real,
       name: basename(real),
       sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      hasSignature,
     };
   });
 
@@ -104,6 +175,61 @@ export function registerIpc(deps: IpcDeps): void {
     if (typeof token === 'string' && token !== '' && token !== fontToken) {
       files.revoke(token);
     }
+  });
+
+  ipcMain.handle(CH.fileSave, (_e, raw: unknown): SaveFileResult => {
+    const req = raw as SaveFileRequest;
+    if (typeof req?.path !== 'string' || req.path === '') {
+      return { ok: false, reason: 'io-error', error: '缺少目标文件路径' };
+    }
+    const bytes = toUint8Array(req.bytes);
+    const res = atomicWriteFile(req.path, bytes, {
+      expectedStamp: req.expectedStamp,
+      force: req.force,
+    });
+    if (!res.ok) return res;
+    noteOpened(res.path);
+    log.info(`已保存 ${res.path}（${bytes.byteLength} 字节）`);
+    return { ok: true, path: res.path, name: basename(res.path), stamp: res.stamp };
+  });
+
+  ipcMain.handle(CH.fileSaveAs, async (_e, raw: unknown): Promise<SaveAsResult> => {
+    const req = raw as SaveAsRequest;
+    const bytes = toUint8Array(req?.bytes);
+    const picked = await dialog.showSaveDialog({
+      title: req.title ?? '另存为',
+      defaultPath: req.defaultPath,
+      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+    });
+    if (picked.canceled || picked.filePath === undefined) {
+      return { ok: false, cancelled: true };
+    }
+    const res = atomicWriteFile(picked.filePath, bytes, { force: true });
+    if (!res.ok) {
+      return {
+        ok: false,
+        reason: res.reason === 'locked' ? 'locked' : 'io-error',
+        error: res.reason === 'external-conflict' ? '文件冲突' : res.error,
+      };
+    }
+    noteOpened(res.path);
+    log.info(`已另存为 ${res.path}（${bytes.byteLength} 字节）`);
+    return { ok: true, path: res.path, name: basename(res.path), stamp: res.stamp };
+  });
+
+  ipcMain.handle(CH.fileReadBytes, (_e, path: unknown): Uint8Array => {
+    if (typeof path !== 'string' || path === '') throw new Error('读取需要一个文件路径');
+    const real = realpathSync.native(path);
+    if (extname(real).toLowerCase() !== '.pdf') {
+      throw new Error('仅允许读取 PDF 文件');
+    }
+    return new Uint8Array(readFileSync(real));
+  });
+
+  ipcMain.handle(CH.fileDefaultDerivedPath, (_e, sourcePath: unknown, operation: unknown): string => {
+    if (typeof sourcePath !== 'string' || sourcePath === '') throw new Error('缺少源文件路径');
+    const op = typeof operation === 'string' && operation !== '' ? operation : '导出';
+    return defaultDerivedPath(sourcePath, op);
   });
 
   ipcMain.handle(CH.recentList, (): RecentItem[] => recentItems());
@@ -136,9 +262,59 @@ export function registerIpc(deps: IpcDeps): void {
 
   ipcMain.handle(CH.jobsRun, async (_e, request: unknown): Promise<JobResult> => {
     const req = request as JobRequest;
-    if (req?.kind !== 'smoke') return { ok: false, error: `未知任务类型 ${String(req?.kind)}` };
+    if (req?.kind !== 'smoke' && req?.kind !== 'merge' && req?.kind !== 'split') {
+      return { ok: false, error: `未知任务类型 ${String((req as { kind?: unknown })?.kind)}` };
+    }
     log.info(`派任务 ${req.kind}`);
-    return runJob(req);
+    return runJob(req, {
+      onProgress: (progress) => {
+        const win = deps.window();
+        if (win !== undefined && !win.isDestroyed()) {
+          win.webContents.send(CH.jobsProgress, progress);
+        }
+      },
+    });
+  });
+
+  ipcMain.handle(CH.jobsCancel, (_e, jobId: unknown): boolean => {
+    if (typeof jobId !== 'string' || jobId === '') return false;
+    log.info(`取消任务 ${jobId}`);
+    return cancelJob(jobId);
+  });
+
+  ipcMain.handle(CH.recoverySave, (_e, raw: unknown): RecoverySnapshot => {
+    const req = raw as RecoverySaveRequest;
+    const bytes = toUint8Array(req?.bytes);
+    return writeRecoverySnapshot(recoveryDir(), req.meta, bytes);
+  });
+
+  ipcMain.handle(CH.recoveryRemove, (_e, docId: unknown): void => {
+    if (typeof docId === 'string' && docId !== '') {
+      removeRecoverySnapshot(recoveryDir(), docId);
+    }
+  });
+
+  ipcMain.handle(CH.recoveryList, (): RecoverySnapshot[] => listRecoverySnapshots(recoveryDir()));
+
+  ipcMain.handle(CH.recoveryAuthorize, (_e, backupPath: unknown, originalPath: unknown): AuthorizedFile => {
+    if (typeof backupPath !== 'string' || typeof originalPath !== 'string') {
+      throw new Error('恢复授权需要副本路径与原路径');
+    }
+    const realBackup = realpathSync.native(backupPath);
+    const stat = statSync(realBackup);
+    const token = files.authorize(realBackup);
+    // 外部冲突检测对比的是原始磁盘文件的 stamp（若原文件仍存在）
+    const origStamp = readFileStamp(originalPath);
+    const hasSignature = existsSync(originalPath) ? detectSignatureSafe(originalPath) : detectSignatureSafe(realBackup);
+    return {
+      url: `${FILE_SCHEME}://${token}`,
+      token,
+      path: originalPath,
+      name: basename(originalPath),
+      sizeBytes: stat.size,
+      mtimeMs: origStamp?.mtimeMs ?? stat.mtimeMs,
+      hasSignature,
+    };
   });
 
   ipcMain.handle(CH.updaterCheck, async (): Promise<void> => {
