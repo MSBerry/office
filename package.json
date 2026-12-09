@@ -33,6 +33,7 @@
     "m0:nonembedded": "node spike/m0/nonembedded_check.ts"
   },
   "dependencies": {
+    "@cantoo/fontkit": "2.0.12",
     "@cantoo/pdf-lib": "2.11.1",
     "@embedpdf/engine": "3.6.0",
     "@embedpdf/fonts-sc": "1.0.0",
