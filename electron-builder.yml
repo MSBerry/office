@@ -1,0 +1,63 @@
+appId: com.msberry.kaijuan-office
+productName: 开卷办公
+directories:
+  buildResources: build
+  output: release
+
+# 只用排除式规则：一旦写成白名单，生产依赖的 node_modules 就会被漏掉。
+files:
+  - '!**/.vscode/*'
+  - '!src/*'
+  - '!spike/*'
+  - '!tools/*'
+  - '!docs/*'
+  - '!tests/*'
+  - '!.superpowers/*'
+  - '!electron.vite.config.{js,ts,mjs,cjs}'
+  - '!playwright.config.ts'
+  - '!{tsconfig.node.json,tsconfig.web.json,pytest.ini}'
+  - '!{.editorconfig,.gitignore,.npmrc,dev-app-update.yml}'
+  - '!**/*.map'
+
+# 回退字体单独放到 resources/fonts/：任务进程和渲染进程都按 KAIJUAN_FONT_DIR 找它。
+extraResources:
+  - from: node_modules/@embedpdf/fonts-sc/fonts/NotoSansHans-Regular.otf
+    to: fonts/NotoSansHans-Regular.otf
+  - from: THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  executableName: kaijuan-office
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 开卷办公
+  artifactName: ${name}-${version}-setup.${ext}
+  uninstallDisplayName: 开卷办公
+
+# 注册 .pdf 关联。Win10 以后程序不能自己设成默认打开方式，
+# 要用户在「打开方式」里选一次（设计 §5，界面上要写明）。
+fileAssociations:
+  - ext: pdf
+    name: PDF 文档
+    description: PDF 文档
+    role: Editor
+    icon: build/pdf.ico
+
+publish:
+  provider: github
+  owner: MSBerry
+  repo: office
+
+npmRebuild: false
