@@ -20,10 +20,14 @@ export interface ShellState {
   appInfo?: AppInfo;
   updaterStatus: UpdaterStatus;
   sidebarPanel: SidebarPanel;
+  annotationsPanelOpen: boolean;
   searchOpen: boolean;
   printOpen: boolean;
   splitOpen: boolean;
   mergeOpen: boolean;
+  signatureOpen: boolean;
+  watermarkOpen: boolean;
+  pageNumberOpen: boolean;
   aboutOpen: boolean;
   noticeBanner: string | null;
   toastError: string | null;
@@ -37,7 +41,7 @@ export interface ShellState {
   addOrActivateTab(tab: TabItem): { existed: boolean; tab: TabItem };
   removeTab(id: string): TabItem | undefined;
   reorderTabs(fromId: string, toId: string): void;
-  markTabEdited(id: string, options?: { structural?: boolean }): void;
+  markTabEdited(id: string, options?: { structural?: boolean; hardDirty?: boolean }): void;
   stepTabHistory(id: string, direction: 'undo' | 'redo'): void;
   markTabSaved(
     id: string,
@@ -45,10 +49,15 @@ export interface ShellState {
   ): void;
   setSidebarPanel(panel: SidebarPanel): void;
   toggleSidebarPanel(panel: 'thumbnails' | 'outline'): void;
+  setAnnotationsPanelOpen(open: boolean): void;
+  toggleAnnotationsPanel(): void;
   setSearchOpen(open: boolean): void;
   setPrintOpen(open: boolean): void;
   setSplitOpen(open: boolean): void;
   setMergeOpen(open: boolean): void;
+  setSignatureOpen(open: boolean): void;
+  setWatermarkOpen(open: boolean): void;
+  setPageNumberOpen(open: boolean): void;
   setAboutOpen(open: boolean): void;
   dismissNotice(): void;
   setToastError(message: string | null): void;
@@ -64,10 +73,14 @@ export const useShellStore = create<ShellState>((set, get) => ({
   appInfo: undefined,
   updaterStatus: { kind: 'idle' },
   sidebarPanel: 'thumbnails',
+  annotationsPanelOpen: false,
   searchOpen: false,
   printOpen: false,
   splitOpen: false,
   mergeOpen: false,
+  signatureOpen: false,
+  watermarkOpen: false,
+  pageNumberOpen: false,
   aboutOpen: false,
   noticeBanner: null,
   toastError: null,
@@ -129,7 +142,7 @@ export const useShellStore = create<ShellState>((set, get) => ({
         const curDepth = tab.editDepth ?? 0;
         const savedDepth = tab.savedDepth ?? 0;
         // 若先撤销到保存点之前再做新编辑，原来的保存点分支已不可达，置为 -1 保证始终标记未保存
-        const nextSaved = curDepth < savedDepth ? -1 : savedDepth;
+        const nextSaved = options?.hardDirty ? -1 : curDepth < savedDepth ? -1 : savedDepth;
         const nextDepth = curDepth + 1;
         return {
           ...tab,
@@ -181,10 +194,16 @@ export const useShellStore = create<ShellState>((set, get) => ({
   setSidebarPanel: (sidebarPanel) => set({ sidebarPanel }),
   toggleSidebarPanel: (panel) =>
     set((state) => ({ sidebarPanel: state.sidebarPanel === panel ? null : panel })),
+  setAnnotationsPanelOpen: (annotationsPanelOpen) => set({ annotationsPanelOpen }),
+  toggleAnnotationsPanel: () =>
+    set((state) => ({ annotationsPanelOpen: !state.annotationsPanelOpen })),
   setSearchOpen: (searchOpen) => set({ searchOpen }),
   setPrintOpen: (printOpen) => set({ printOpen }),
   setSplitOpen: (splitOpen) => set({ splitOpen }),
   setMergeOpen: (mergeOpen) => set({ mergeOpen }),
+  setSignatureOpen: (signatureOpen) => set({ signatureOpen }),
+  setWatermarkOpen: (watermarkOpen) => set({ watermarkOpen }),
+  setPageNumberOpen: (pageNumberOpen) => set({ pageNumberOpen }),
   setAboutOpen: (aboutOpen) => set({ aboutOpen }),
   dismissNotice: () => set({ noticeBanner: null }),
   setToastError: (toastError) => set({ toastError }),

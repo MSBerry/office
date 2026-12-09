@@ -1,6 +1,6 @@
 {
   "name": "kaijuan-office",
-  "version": "0.3.0-alpha.1",
+  "version": "0.4.0-alpha.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -33,6 +33,7 @@
     "m0:nonembedded": "node spike/m0/nonembedded_check.ts"
   },
   "dependencies": {
+    "@cantoo/fontkit": "2.0.12",
     "@cantoo/pdf-lib": "2.11.1",
     "@embedpdf/engine": "3.6.0",
     "@embedpdf/fonts-sc": "1.0.0",
