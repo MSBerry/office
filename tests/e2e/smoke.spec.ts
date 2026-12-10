@@ -11,6 +11,9 @@ const CONTRACT_PDF = join(SAMPLES, 'wps', 'contract.pdf');
 const SIGNED_PDF = join(SAMPLES, 'generated', 'signed.pdf');
 const SCAN_JPG = join(SAMPLES, 'scans', 'scan-01.jpg');
 const SCAN_TXT = join(SAMPLES, 'scans', 'scan-01.txt');
+const SHEETS_CHART_XLSX = join(SAMPLES, 'sheets', 'wps', 'wps-chart.xlsx');
+const SHEETS_STYLES_XLSX = join(SAMPLES, 'sheets', 'generated', 'styles-matrix.xlsx');
+const SHEETS_GBK_CSV = join(SAMPLES, 'sheets', 'csv', 'gbk-sales.csv');
 
 async function launchIsolated(extraArgs: string[] = []) {
   const userDataDir = mkdtempSync(join(tmpdir(), 'kaijuan-e2e-'));
@@ -34,7 +37,8 @@ test('启动后首页出现含合并入口，自绘最大化按钮可控窗口�
     const win = await app.firstWindow();
 
     await expect(win.getByRole('heading', { name: '开卷办公' })).toBeVisible();
-    await expect(win.getByRole('button', { name: '打开 PDF 文件' })).toBeVisible();
+    await expect(win.getByTestId('btn-open-file')).toBeVisible();
+    await expect(win.getByTestId('btn-new-sheet')).toBeVisible();
     await expect(win.getByTestId('btn-open-merge')).toBeVisible();
     await expect(win.getByTestId('btn-open-images-to-pdf')).toBeVisible();
     await expect(win.getByTestId('btn-open-batch-compress')).toBeVisible();
@@ -378,6 +382,79 @@ test('M5 离线 OCR 识别纯图扫描件写隐形文字层后可 Ctrl+F 搜索�
     await expect(win.getByTestId('ocr-result-box')).toContainText('均已有可搜索文字', { timeout: 15_000 });
   } finally {
     await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('S1 外壳双模块：新建空白表格、打开含图表 WPS .xlsx 触发防误覆盖保护、原子保存与混开 PDF 标签', async () => {
+  if (!existsSync(SHEETS_CHART_XLSX) || !existsSync(SHEETS_STYLES_XLSX) || !existsSync(SHEETS_GBK_CSV)) {
+    console.warn(`[test:e2e] 跳过 S1 表格用例：表格样本不存在（${SHEETS_CHART_XLSX}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-s1-e2e-'));
+  const chartCopy = join(workDir, 'chart-s1.xlsx');
+  const stylesCopy = join(workDir, 'styles-s1.xlsx');
+  copyFileSync(SHEETS_CHART_XLSX, chartCopy);
+  copyFileSync(SHEETS_STYLES_XLSX, stylesCopy);
+
+  // 1. 启动参数直接打开含图表的真 WPS .xlsx，验证绿标标签、Univer 画布渲染、防误覆盖提醒与弹窗拦截
+  const { app, cleanup } = await launchIsolated([chartCopy]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('sheets-workspace')).toBeVisible({ timeout: 25_000 });
+    await expect(win.locator('[data-kind="sheets"]')).toHaveCount(1);
+    await expect(win.getByTestId('sheets-unsupported-banner')).toContainText('图表');
+
+    // 验证 Univer 主网格画布正常渲染（宽 > 400、高 > 200，无 Tailwind 样式塌陷）
+    const measureMainCanvas = async (): Promise<{ w: number; h: number }> => {
+      const canvases = await win.locator('[data-testid="sheets-workspace"] canvas').all();
+      let best = { w: 0, h: 0 };
+      for (const c of canvases) {
+        const box = await c.boundingBox();
+        if (box && box.width * box.height > best.w * best.h) {
+          best = { w: Math.round(box.width), h: Math.round(box.height) };
+        }
+      }
+      return best;
+    };
+    await expect.poll(async () => (await measureMainCanvas()).h, { timeout: 15_000 }).toBeGreaterThan(200);
+    const canvasBox = await measureMainCanvas();
+    expect(canvasBox.w).toBeGreaterThan(400);
+    expect(canvasBox.h).toBeGreaterThan(200);
+
+    // 点击保存 → 必须先弹出「直接覆盖可能丢失原文件中的复杂对象」确认窗，点取消不覆盖
+    await win.getByTestId('sheets-btn-save').click();
+    await expect(win.getByTestId('dialog-sheets-unsupported')).toContainText('图表');
+    await win.getByTestId('dialog-sheets-unsupported').getByRole('button', { name: '取消' }).click();
+    await expect(win.getByTestId('dialog-sheets-unsupported')).toHaveCount(0);
+
+    // 2. 点击标签栏「+」新建空白表格 → 单 Univer 多 Unit 切换，标签数变为 2，且未编辑时无脏点
+    await win.getByTestId('tab-new-sheet').click();
+    await expect(win.locator('[data-kind="sheets"]')).toHaveCount(2);
+    await expect(win.locator('[data-kind="sheets"]').nth(1)).toContainText('未命名表格 1.xlsx');
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+
+    // 3. 切回首页，验证最近文件出现「表格」徽标
+    await win.getByTestId('tab-home').click();
+    await expect(win.getByRole('heading', { name: '开卷办公' })).toBeVisible();
+    await expect(win.getByRole('main').getByText('chart-s1.xlsx', { exact: true })).toBeVisible();
+  } finally {
+    await cleanup();
+  }
+
+  // 4. 启动参数打开普通样式 .xlsx，测试原子覆盖保存成功且文件仍有效
+  const run2 = await launchIsolated([stylesCopy]);
+  try {
+    const win = await run2.app.firstWindow();
+    await expect(win.getByTestId('sheets-workspace')).toBeVisible({ timeout: 25_000 });
+    await expect(win.getByTestId('sheets-unsupported-banner')).toHaveCount(0);
+    await win.getByTestId('sheets-btn-save').click();
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+    expect(readFileSync(stylesCopy).byteLength).toBeGreaterThan(2000);
+  } finally {
+    await run2.cleanup();
     rmSync(workDir, { recursive: true, force: true });
   }
 });

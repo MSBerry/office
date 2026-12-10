@@ -1,7 +1,11 @@
+import type { CsvEncoding, SheetSourceFormat } from '@shared/sheets.ts';
+
+export type TabKind = 'pdf' | 'sheets';
+
 // 标签栏的纯逻辑：Windows 路径去重键、拖拽重排、关标签后落点、内存温和提示判定。
 export interface TabItem {
   id: string;
-  kind: 'pdf';
+  kind: TabKind;
   path: string;
   name: string;
   url: string;
@@ -9,6 +13,14 @@ export interface TabItem {
   sizeBytes: number;
   mtimeMs?: number;
   hasSignature?: boolean;
+  /** 新建尚未保存过磁盘路径的文档（首次 Ctrl+S 自动走另存为）。 */
+  untitled?: boolean;
+  /** 表格源格式（xlsx / csv / tsv）。 */
+  sourceFormat?: SheetSourceFormat;
+  /** CSV 原编码，用于 Ctrl+S 原样写回不乱码。 */
+  csvEncoding?: CsvEncoding;
+  /** 打开 .xlsx 时探测到的未支持原生对象（图表/透视表/宏/切片器等），用于提示与覆盖前防误删保护。 */
+  unsupportedFeatures?: string[];
   /** 是否存在未保存改动（显示标签圆点 •，关标签/退出时拦住提示）。 */
   dirty?: boolean;
   /** 自上次保存后是否动过页面结构（删除/插入/重排/旋转），决定重写保存与签名失效提示。 */

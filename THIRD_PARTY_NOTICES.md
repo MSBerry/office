@@ -4466,3 +4466,7 @@ M4 的压缩与图片转 PDF 功能使用它进行本地图像重编码。
 ## PaddleOCR 模型（PP-OCRv6 small，随 M5 内置离线分发）
 
 `PP-OCRv6_small_det.ort`、`PP-OCRv6_small_rec.ort` 与 18,709 字词表 `ppocrv6_dict.txt`（共 31.3 MB），基于百度 PaddleOCR（Apache-2.0），经 `ppu-paddle-ocr` 社区转换并随安装包置于 `resources/ocr/` 供完全离线推理。上游模型与许可见：https://github.com/PaddlePaddle/PaddleOCR 与 https://huggingface.co/snowfluke/ppu-paddle-ocr-models 。
+
+## Univer 开源表格引擎（随第二期表格模块打包分发）
+
+`@univerjs/presets` 与 `@univerjs/preset-sheets-*`（1.6.3），由 DreamNum Co., Ltd. 以 Apache-2.0 许可证开源发布，由 Vite 静态打入渲染进程产物供完全离线运行。上游仓库与完整许可声明见：https://github.com/dream-num/univer 。

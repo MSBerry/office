@@ -8,9 +8,10 @@ const NO_DRAG = { WebkitAppRegion: 'no-drag' } as unknown as CSSProperties;
 interface TitleBarProps {
   onSelectTab(id: string): void;
   onCloseTab(id: string): void;
+  onNewSheet(): void;
 }
 
-export function TitleBar({ onSelectTab, onCloseTab }: TitleBarProps): React.JSX.Element {
+export function TitleBar({ onSelectTab, onCloseTab, onNewSheet }: TitleBarProps): React.JSX.Element {
   const [maximized, setMaximized] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const tabs = useShellStore((s) => s.tabs);
@@ -49,8 +50,15 @@ export function TitleBar({ onSelectTab, onCloseTab }: TitleBarProps): React.JSX.
               key={tab.id}
               draggable
               data-testid={`tab-doc-${tab.id}`}
+              data-kind={tab.kind}
               data-dirty={tab.dirty ? 'true' : 'false'}
-              title={tab.dirty ? `${tab.path}（有未保存改动）` : tab.path}
+              title={
+                tab.untitled
+                  ? `${tab.name}（未保存新建表格）`
+                  : tab.dirty
+                    ? `${tab.path}（有未保存改动）`
+                    : tab.path
+              }
               onDragStart={(e) => {
                 setDraggingId(tab.id);
                 e.dataTransfer.effectAllowed = 'move';
@@ -92,7 +100,12 @@ export function TitleBar({ onSelectTab, onCloseTab }: TitleBarProps): React.JSX.
                   •
                 </span>
               ) : (
-                <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-red-500/80" aria-hidden="true" />
+                <span
+                  className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+                    tab.kind === 'sheets' ? 'bg-emerald-600/85' : 'bg-red-500/80'
+                  }`}
+                  aria-hidden="true"
+                />
               )}
               <span className="truncate">{tab.name}</span>
               <button
@@ -109,6 +122,18 @@ export function TitleBar({ onSelectTab, onCloseTab }: TitleBarProps): React.JSX.
             </div>
           );
         })}
+
+        {/* 新建空白表格快捷按钮 */}
+        <button
+          type="button"
+          data-testid="tab-new-sheet"
+          onClick={onNewSheet}
+          title="新建空白表格 (Ctrl+N)"
+          aria-label="新建空白表格"
+          className="mb-1 ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded text-sm font-semibold text-zinc-600 transition-colors hover:bg-zinc-300/70 hover:text-emerald-700"
+        >
+          +
+        </button>
       </div>
 
       {/* 右侧：关于 + 自绘窗口按钮 */}

@@ -1,7 +1,7 @@
 // 任务进程。跑在 Electron 的 utilityProcess 里：有 Node API，没有 DOM，崩了只死自己。
 // M2 合并/拆分 + M4 PDF 转图片 / 图片转 PDF / 压缩 / qpdf 加密与去密码（设计 §7.2、§7.4、§7.5、§8）。
 // 全程回报进度、随时可取消，取消或失败时清理全部半成品；绝不覆盖源文件。
-import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { localEngine } from '@embedpdf/engine';
@@ -13,6 +13,13 @@ import { embedInvisibleOcrLayer, type PageOcrLayer } from '../main/ocr-text-laye
 import { defaultDerivedPath, uniqueOutputPath } from '../main/output-path.ts';
 import { COMPRESS_PRESETS, compressPdfBytes } from '../main/pdf-compress.ts';
 import { decryptPdfWithQpdf, encryptPdfWithQpdf } from '../main/qpdf.ts';
+import {
+  csvBytesToUniver,
+  scanXlsxBytes,
+  univerToCsvBytes,
+  univerToXlsxBytes,
+  xlsxBytesToUniver,
+} from '../sheets-io/index.ts';
 import type {
   CompressItemResult,
   CompressRequest,
@@ -26,6 +33,8 @@ import type {
   MergeRequest,
   OcrRequest,
   PdfToImagesRequest,
+  SheetsOpenRequest,
+  SheetsSerializeRequest,
   SplitRequest,
 } from '../shared/jobs.ts';
 import { parsePageRange } from '../shared/page-range.ts';
@@ -780,6 +789,74 @@ async function runOcr(req: OcrRequest, isCancelled: () => boolean): Promise<JobR
   }
 }
 
+async function runSheetsOpen(req: SheetsOpenRequest): Promise<JobResult> {
+  const real = realpathSync.native(req.sourcePath);
+  const stat = statSync(real);
+  const name = basename(real);
+  const ext = extname(real).toLowerCase();
+  const rawBytes = new Uint8Array(await readFile(real));
+
+  if (ext === '.csv' || ext === '.tsv') {
+    const delimiter = ext === '.tsv' ? '\t' : ',';
+    const { workbook, encoding } = csvBytesToUniver(rawBytes, req.unitId, name, delimiter);
+    return {
+      ok: true,
+      kind: 'sheets-open',
+      path: real,
+      name,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      sourceFormat: ext === '.tsv' ? 'tsv' : 'csv',
+      csvEncoding: encoding,
+      unsupportedFeatures: [],
+      workbook,
+    };
+  }
+
+  if (ext === '.xlsx' || ext === '.xlsm') {
+    const scan = scanXlsxBytes(rawBytes);
+    if (scan.kind === 'encrypted') {
+      return {
+        ok: false,
+        error: '暂不支持打开带密码加密的表格文件，请先在 Excel 或 WPS 中解除密码后再打开。',
+      };
+    }
+    if (scan.kind === 'corrupt') {
+      return {
+        ok: false,
+        error: '文件已损坏或不是有效的 Excel (.xlsx) 文档。',
+      };
+    }
+    const workbook = await xlsxBytesToUniver(rawBytes, req.unitId, name);
+    return {
+      ok: true,
+      kind: 'sheets-open',
+      path: real,
+      name,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      sourceFormat: 'xlsx',
+      unsupportedFeatures: scan.features,
+      workbook,
+    };
+  }
+
+  return {
+    ok: false,
+    error: `暂不支持打开该表格格式（${ext || '未知扩展名'}），请使用 .xlsx、.csv 或 .tsv。`,
+  };
+}
+
+async function runSheetsSerialize(req: SheetsSerializeRequest): Promise<JobResult> {
+  if (req.format === 'csv' || req.format === 'tsv') {
+    const delimiter = req.format === 'tsv' ? '\t' : ',';
+    const bytes = univerToCsvBytes(req.workbook, req.csvEncoding ?? 'utf-8-bom', delimiter);
+    return { ok: true, kind: 'sheets-serialize', bytes };
+  }
+  const bytes = await univerToXlsxBytes(req.workbook);
+  return { ok: true, kind: 'sheets-serialize', bytes };
+}
+
 const abortController = new AbortController();
 
 process.parentPort.on('message', (event) => {
@@ -813,6 +890,10 @@ process.parentPort.on('message', (event) => {
         result = await runDecrypt(request, abortController.signal);
       } else if (request.kind === 'ocr') {
         result = await runOcr(request, isCancelled);
+      } else if (request.kind === 'sheets-open') {
+        result = await runSheetsOpen(request);
+      } else if (request.kind === 'sheets-serialize') {
+        result = await runSheetsSerialize(request);
       } else {
         throw new Error(`未知任务类型 ${String((request as { kind?: unknown }).kind)}`);
       }

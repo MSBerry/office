@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Engine, HostFetch } from '@embedpdf/core';
 import { useHistory } from '@embedpdf/react/history';
 import { Viewer, useCapability, useDocuments } from '@embedpdf/react/runtime';
 import { useStage } from '@embedpdf/react/stage';
-import type { RecoverySnapshot } from '@shared/ipc.ts';
+import type { RecoverySnapshot, SaveDialogFilter } from '@shared/ipc.ts';
+import { createBlankWorkbookData, type SheetSourceFormat, type UniverWorkbookData } from '@shared/sheets.ts';
 import { createPdfEngine } from '@renderer/modules/pdf/engine.ts';
 import { pdfModule } from '@renderer/modules/pdf/PdfModule.tsx';
 import { createPdfPlugins } from '@renderer/modules/pdf/plugins.ts';
 import { SignatureFlattenToken } from '@renderer/modules/pdf/signature-flatten-plugin.ts';
+import type { SheetsHostHandle } from '@renderer/modules/sheets/SheetsHost.tsx';
 import { AboutDialog } from './AboutDialog.tsx';
 import { CompressDialog } from './CompressDialog.tsx';
 import { HomePage } from './HomePage.tsx';
@@ -23,10 +25,32 @@ import {
 } from './SaveDialogs.tsx';
 import { StatusBar } from './StatusBar.tsx';
 import { useShellStore } from './store.ts';
+import { normalizePathKey } from './tabs.ts';
 import { TitleBar } from './TitleBar.tsx';
+
+const LazySheetsHost = lazy(() => import('@renderer/modules/sheets/SheetsHost.tsx'));
 
 const MODULES: readonly DocumentModule[] = [pdfModule];
 const RECOVERY_INTERVAL_MS = 180_000; // 设计 §6：有未保存改动每 3 分钟写一次崩溃恢复副本
+const SHEET_EXT_RE = /\.(xlsx|csv|tsv)$/i;
+
+function isSheetPath(path: string): boolean {
+  return SHEET_EXT_RE.test(path);
+}
+
+function sheetFormatFromPath(path: string, fallback: SheetSourceFormat = 'xlsx'): SheetSourceFormat {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.csv')) return 'csv';
+  if (lower.endsWith('.tsv')) return 'tsv';
+  if (lower.endsWith('.xlsx')) return 'xlsx';
+  return fallback;
+}
+
+function saveFiltersForSheet(format: SheetSourceFormat): SaveDialogFilter[] {
+  if (format === 'csv') return [{ name: 'CSV 表格 (.csv)', extensions: ['csv'] }];
+  if (format === 'tsv') return [{ name: 'TSV 表格 (.tsv)', extensions: ['tsv'] }];
+  return [{ name: 'Excel 工作簿 (.xlsx)', extensions: ['xlsx'] }];
+}
 
 function resolveModuleForPath(path: string): DocumentModule | undefined {
   const lower = path.toLowerCase();
@@ -51,6 +75,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const history = useHistory();
   const sigFlatten = useCapability(SignatureFlattenToken);
   const markTabEdited = useShellStore((s) => s.markTabEdited);
+  const stepTabHistory = useShellStore((s) => s.stepTabHistory);
 
   const tabs = useShellStore((s) => s.tabs);
   const activeTabId = useShellStore((s) => s.activeTabId);
@@ -73,6 +98,38 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const [dragOver, setDragOver] = useState(false);
   const [saveDialog, setSaveDialog] = useState<SaveChoiceDialogState | null>(null);
   const [quitState, setQuitState] = useState<QuitChecklistState | null>(null);
+  const [sheetsMounted, setSheetsMounted] = useState(false);
+
+  const sheetsHostRef = useRef<SheetsHostHandle>(null);
+  const sheetsReadyRef = useRef(false);
+  const pendingSheetWorkbooksRef = useRef<Array<{ unitId: string; data: UniverWorkbookData }>>([]);
+  const untitledSeqRef = useRef(0);
+
+  const flushPendingSheets = useCallback((): void => {
+    sheetsReadyRef.current = true;
+    const host = sheetsHostRef.current;
+    if (!host) return;
+    const queued = pendingSheetWorkbooksRef.current.splice(0);
+    void (async () => {
+      for (const item of queued) {
+        await host.openWorkbook(item.unitId, item.data);
+      }
+      const curId = useShellStore.getState().activeTabId;
+      const curTab = useShellStore.getState().tabs.find((t) => t.id === curId);
+      if (curTab?.kind === 'sheets') {
+        host.activateWorkbook(curTab.id);
+      }
+    })();
+  }, []);
+
+  const loadWorkbookIntoHost = useCallback((unitId: string, data: UniverWorkbookData): void => {
+    setSheetsMounted(true);
+    if (sheetsReadyRef.current && sheetsHostRef.current !== null) {
+      void sheetsHostRef.current.openWorkbook(unitId, data);
+    } else {
+      pendingSheetWorkbooksRef.current.push({ unitId, data });
+    }
+  }, []);
 
   // 自动淡出成功提示条
   useEffect(() => {
@@ -87,6 +144,22 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         setSaveDialog({
           kind: 'signature',
           tabName,
+          resolve: (choice) => {
+            setSaveDialog(null);
+            resolve(choice);
+          },
+        });
+      }),
+    [],
+  );
+
+  const askSheetsUnsupportedChoice = useCallback(
+    (tabName: string, features: string[]): Promise<'overwrite' | 'save-as' | 'cancel'> =>
+      new Promise((resolve) => {
+        setSaveDialog({
+          kind: 'sheets-unsupported',
+          tabName,
+          features,
           resolve: (choice) => {
             setSaveDialog(null);
             resolve(choice);
@@ -141,11 +214,86 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     [],
   );
 
+  const createNewSheet = useCallback((): void => {
+    setToastError(null);
+    untitledSeqRef.current += 1;
+    const seq = untitledSeqRef.current;
+    const unitId = `sheet-new-${Date.now()}-${seq}`;
+    const name = `未命名表格 ${seq}.xlsx`;
+    const blank = createBlankWorkbookData(unitId, name);
+    addOrActivateTab({
+      id: unitId,
+      kind: 'sheets',
+      path: '',
+      name,
+      url: '',
+      token: '',
+      sizeBytes: 0,
+      untitled: true,
+      sourceFormat: 'xlsx',
+      dirty: false,
+    });
+    loadWorkbookIntoHost(unitId, blank);
+  }, [addOrActivateTab, loadWorkbookIntoHost, setToastError]);
+
   const openPath = useCallback(
     async (rawPath: string): Promise<void> => {
+      if (isSheetPath(rawPath)) {
+        setToastError(null);
+        // 若同路径表格已打开，直接切过去无需重复解析
+        const existing = useShellStore
+          .getState()
+          .tabs.find((t) => !t.untitled && t.path !== '' && normalizePathKey(t.path) === normalizePathKey(rawPath));
+        if (existing !== undefined) {
+          setActiveTab(existing.id);
+          sheetsHostRef.current?.activateWorkbook(existing.id);
+          return;
+        }
+        const unitId = `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        try {
+          const res = await window.kaijuan.jobs.run({
+            kind: 'sheets-open',
+            jobId: `job-${unitId}`,
+            sourcePath: rawPath,
+            unitId,
+          });
+          if (!res.ok || res.kind !== 'sheets-open') {
+            const errMsg = res.ok ? '打开表格返回了异常结果' : res.error;
+            window.kaijuan.log.write(`打开表格失败 ${rawPath}: ${errMsg}`);
+            setToastError(errMsg);
+            return;
+          }
+          const { existed, tab } = addOrActivateTab({
+            id: unitId,
+            kind: 'sheets',
+            path: res.path,
+            name: res.name,
+            url: '',
+            token: '',
+            sizeBytes: res.sizeBytes,
+            mtimeMs: res.mtimeMs,
+            untitled: false,
+            sourceFormat: res.sourceFormat,
+            csvEncoding: res.csvEncoding,
+            unsupportedFeatures: res.unsupportedFeatures,
+          });
+          if (existed) {
+            sheetsHostRef.current?.activateWorkbook(tab.id);
+          } else {
+            loadWorkbookIntoHost(tab.id, res.workbook);
+          }
+          setRecent(await window.kaijuan.recent.list());
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          window.kaijuan.log.write(`打开表格失败 ${rawPath}: ${msg}`);
+          setToastError(`无法打开表格：${msg}`);
+        }
+        return;
+      }
+
       const mod = resolveModuleForPath(rawPath);
       if (mod === undefined) {
-        setToastError('第一期仅支持打开 PDF 文档（.pdf）。');
+        setToastError('暂仅支持打开 PDF（.pdf）与表格文档（.xlsx / .csv / .tsv）。');
         return;
       }
       setToastError(null);
@@ -179,7 +327,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         setToastError(`无法打开文件：${msg}`);
       }
     },
-    [addOrActivateTab, documents, setRecent, setToastError],
+    [addOrActivateTab, documents, loadWorkbookIntoHost, setActiveTab, setRecent, setToastError],
   );
 
   const restoreRecoverySnapshot = useCallback(
@@ -234,7 +382,11 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const selectTab = useCallback(
     (id: string): void => {
       setActiveTab(id);
-      if (id !== 'home') {
+      if (id === 'home') return;
+      const target = useShellStore.getState().tabs.find((t) => t.id === id);
+      if (target?.kind === 'sheets') {
+        sheetsHostRef.current?.activateWorkbook(id);
+      } else if (target?.kind === 'pdf') {
         documents.setActive(id);
       }
     },
@@ -254,6 +406,107 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       const tab = useShellStore.getState().tabs.find((t) => t.id === tabId);
       if (tab === undefined) return false;
       setToastError(null);
+
+      // ─── 表格保存路径（任务进程序列化 + 原子覆盖/冲突/占用/防误覆盖保护） ───
+      if (tab.kind === 'sheets') {
+        let useSaveAs = Boolean(options.saveAs) || Boolean(tab.untitled) || tab.path === '';
+        const unsupported = tab.unsupportedFeatures ?? [];
+        if (!useSaveAs && unsupported.length > 0) {
+          const choice = await askSheetsUnsupportedChoice(tab.name, unsupported);
+          if (choice === 'cancel') return false;
+          if (choice === 'save-as') useSaveAs = true;
+        }
+
+        const snapshot = sheetsHostRef.current?.snapshotWorkbook(tab.id);
+        if (snapshot === undefined) {
+          setToastError('无法读取表格当前内容，请稍后重试。');
+          return false;
+        }
+
+        const format: SheetSourceFormat = tab.sourceFormat ?? 'xlsx';
+        const ser = await window.kaijuan.jobs.run({
+          kind: 'sheets-serialize',
+          jobId: `ser-${tab.id}-${Date.now()}`,
+          workbook: snapshot,
+          format,
+          csvEncoding: tab.csvEncoding,
+        });
+        if (!ser.ok || ser.kind !== 'sheets-serialize') {
+          setToastError(`保存表格失败：${ser.ok ? '序列化结果异常' : ser.error}`);
+          return false;
+        }
+        const bytes = ser.bytes;
+
+        const doSheetSaveAs = async (): Promise<boolean> => {
+          const res = await window.kaijuan.files.saveAs({
+            bytes,
+            defaultPath: tab.untitled || tab.path === '' ? tab.name : tab.path,
+            title: '保存表格',
+            filters: saveFiltersForSheet(format),
+          });
+          if (!res.ok) {
+            if (!('cancelled' in res)) setToastError(`另存为失败：${res.error}`);
+            return false;
+          }
+          markTabSaved(tab.id, {
+            path: res.path,
+            name: res.name,
+            stamp: res.stamp,
+            clearUnsupported: true,
+            sourceFormat: sheetFormatFromPath(res.path, format),
+          });
+          setRecent(await window.kaijuan.recent.list());
+          setToastSuccess(`已保存到 ${res.name}`);
+          return true;
+        };
+
+        if (useSaveAs) {
+          return doSheetSaveAs();
+        }
+
+        const expectedStamp =
+          tab.mtimeMs !== undefined ? { mtimeMs: tab.mtimeMs, size: tab.sizeBytes } : undefined;
+        let res = await window.kaijuan.files.save({
+          path: tab.path,
+          bytes,
+          expectedStamp,
+          force: false,
+        });
+
+        if (!res.ok && res.reason === 'external-conflict') {
+          const choice = await askConflictChoice(tab.name);
+          if (choice === 'cancel') return false;
+          if (choice === 'save-as') return doSheetSaveAs();
+          res = await window.kaijuan.files.save({
+            path: tab.path,
+            bytes,
+            force: true,
+          });
+        }
+
+        if (!res.ok && res.reason === 'locked') {
+          const choice = await askLockedChoice(tab.name);
+          if (choice === 'cancel') return false;
+          return doSheetSaveAs();
+        }
+
+        if (!res.ok) {
+          const errMsg = 'error' in res ? res.error : res.reason;
+          setToastError(`保存失败：${errMsg}`);
+          return false;
+        }
+
+        markTabSaved(tab.id, {
+          path: res.path,
+          name: res.name,
+          stamp: res.stamp,
+          clearUnsupported: true,
+          sourceFormat: sheetFormatFromPath(res.path, format),
+        });
+        setRecent(await window.kaijuan.recent.list());
+        setToastSuccess(`已保存「${res.name}」`);
+        return true;
+      }
 
       const hasPendingSigs = await sigFlatten.hasPendingSignatures(tab.id).catch(() => false);
       const structural = Boolean(tab.structuralDirty) || hasPendingSigs;
@@ -361,6 +614,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     [
       askConflictChoice,
       askLockedChoice,
+      askSheetsUnsupportedChoice,
       askSignatureChoice,
       documents,
       markTabSaved,
@@ -387,15 +641,24 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     (id: string): void => {
       const removed = removeTab(id);
       if (removed === undefined) return;
-      void documents.close(removed.id).catch(() => {});
-      window.kaijuan.files.revoke(removed.token);
-      void window.kaijuan.recovery.remove(removed.id).catch(() => {});
-      if (removed.recoveryDocId !== undefined && removed.recoveryDocId !== removed.id) {
-        void window.kaijuan.recovery.remove(removed.recoveryDocId).catch(() => {});
+      if (removed.kind === 'sheets') {
+        sheetsHostRef.current?.disposeWorkbook(removed.id);
+      } else {
+        void documents.close(removed.id).catch(() => {});
+        window.kaijuan.files.revoke(removed.token);
+        void window.kaijuan.recovery.remove(removed.id).catch(() => {});
+        if (removed.recoveryDocId !== undefined && removed.recoveryDocId !== removed.id) {
+          void window.kaijuan.recovery.remove(removed.recoveryDocId).catch(() => {});
+        }
       }
-      const nextActive = useShellStore.getState().activeTabId;
-      if (nextActive !== 'home') {
-        documents.setActive(nextActive);
+      const nextActiveId = useShellStore.getState().activeTabId;
+      if (nextActiveId !== 'home') {
+        const nextTab = useShellStore.getState().tabs.find((t) => t.id === nextActiveId);
+        if (nextTab?.kind === 'sheets') {
+          sheetsHostRef.current?.activateWorkbook(nextActiveId);
+        } else if (nextTab?.kind === 'pdf') {
+          documents.setActive(nextActiveId);
+        }
       }
     },
     [documents, removeTab],
@@ -470,10 +733,10 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     });
   }, [saveTab]);
 
-  // 崩溃恢复定时备份（设计 §6：每 3 分钟把所有未保存文档写入 userData/recovery/）
+  // 崩溃恢复定时备份（设计 §6：每 3 分钟把所有未保存 PDF 文档写入 userData/recovery/；表格恢复在 S2 补齐）
   useEffect(() => {
     const timer = setInterval(() => {
-      const dirtyTabs = useShellStore.getState().tabs.filter((t) => t.dirty);
+      const dirtyTabs = useShellStore.getState().tabs.filter((t) => t.dirty && t.kind === 'pdf');
       if (dirtyTabs.length === 0) return;
       void (async () => {
         for (const tab of dirtyTabs) {
@@ -511,7 +774,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     });
   }, [openPath, pendingPaths]);
 
-  // 全局快捷键：Ctrl+O / Ctrl+S / Ctrl+Shift+S / Ctrl+Z / Ctrl+Y / Ctrl+F / Ctrl+P / Ctrl+W / Ctrl+± / Ctrl+0
+  // 全局快捷键：Ctrl+O / Ctrl+N / Ctrl+S / Ctrl+Shift+S / Ctrl+W；PDF 专属快捷键仅在 PDF 标签激活时拦截
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (!(e.ctrlKey || e.metaKey)) return;
@@ -521,12 +784,28 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         void openDialog();
         return;
       }
-      const curTabId = useShellStore.getState().activeTabId;
+      if (key === 'n') {
+        e.preventDefault();
+        createNewSheet();
+        return;
+      }
+      const state = useShellStore.getState();
+      const curTabId = state.activeTabId;
       if (curTabId === 'home') return;
+      const curTab = state.tabs.find((t) => t.id === curTabId);
       if (key === 's') {
         e.preventDefault();
         void saveTab(curTabId, { saveAs: e.shiftKey });
-      } else if (key === 'z' && !isEditableFocus(e.target)) {
+        return;
+      }
+      if (key === 'w') {
+        e.preventDefault();
+        void requestCloseTab(curTabId);
+        return;
+      }
+      // 表格标签的 Ctrl+Z/Y/F 等交由 Univer 原生处理，避免外壳抢占快捷键
+      if (curTab?.kind !== 'pdf') return;
+      if (key === 'z' && !isEditableFocus(e.target)) {
         e.preventDefault();
         if (e.shiftKey) history.redo();
         else history.undo();
@@ -539,9 +818,6 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       } else if (key === 'p') {
         e.preventDefault();
         setPrintOpen(true);
-      } else if (key === 'w') {
-        e.preventDefault();
-        void requestCloseTab(curTabId);
       } else if (key === '=' || key === '+') {
         e.preventDefault();
         stage.zoomIn();
@@ -555,10 +831,12 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [history, openDialog, requestCloseTab, saveTab, setPrintOpen, setSearchOpen, stage]);
+  }, [createNewSheet, history, openDialog, requestCloseTab, saveTab, setPrintOpen, setSearchOpen, stage]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
-  const activeModule = activeTab === undefined ? undefined : resolveModuleForPath(activeTab.path);
+  const isSheetActive = activeTab?.kind === 'sheets';
+  const activeModule =
+    activeTab === undefined || activeTab.kind !== 'pdf' ? undefined : resolveModuleForPath(activeTab.path);
   const ActiveDocView = activeModule?.DocumentView;
 
   return (
@@ -583,9 +861,13 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         }
       }}
     >
-      <TitleBar onSelectTab={selectTab} onCloseTab={(id) => void requestCloseTab(id)} />
+      <TitleBar
+        onSelectTab={selectTab}
+        onCloseTab={(id) => void requestCloseTab(id)}
+        onNewSheet={createNewSheet}
+      />
 
-      {activeModule !== undefined && activeTab !== undefined && (
+      {activeModule !== undefined && activeTab !== undefined && !isSheetActive && (
         <Ribbon
           module={activeModule}
           onOpenFile={() => void openDialog()}
@@ -674,31 +956,63 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       )}
 
       <main className="relative min-h-0 flex-1 overflow-hidden">
-        {activeTab === undefined || ActiveDocView === undefined ? (
-          <HomePage
-            onOpenDialog={() => void openDialog()}
-            onOpenPath={(p) => void openPath(p)}
-            onRemoveRecent={(p) => void window.kaijuan.recent.remove(p).then(setRecent)}
-            onClearMissingRecent={() => void window.kaijuan.recent.clearMissing().then(setRecent)}
-          />
-        ) : (
-          <ActiveDocView
-            key={activeTab.id}
-            docId={activeTab.id}
-            path={activeTab.path}
-            onOpenPath={(p) => void openPath(p)}
-            onReplaceDocumentBytes={(bytes, opts) => replaceDocumentBytes(activeTab.id, bytes, opts)}
-          />
+        {sheetsMounted && (
+          <Suspense
+            fallback={
+              isSheetActive ? (
+                <div className="flex h-full items-center justify-center bg-white text-sm text-zinc-500">
+                  正在加载表格引擎…
+                </div>
+              ) : null
+            }
+          >
+            <LazySheetsHost
+              ref={sheetsHostRef}
+              visible={isSheetActive}
+              activeTab={isSheetActive ? activeTab : undefined}
+              onReady={flushPendingSheets}
+              onEdited={(unitId) => markTabEdited(unitId)}
+              onHistoryStep={(unitId, dir) => stepTabHistory(unitId, dir)}
+              onOpenFile={() => void openDialog()}
+              onNewSheet={createNewSheet}
+              onSave={() => {
+                if (activeTab !== undefined) void saveTab(activeTab.id);
+              }}
+              onSaveAs={() => {
+                if (activeTab !== undefined) void saveTab(activeTab.id, { saveAs: true });
+              }}
+            />
+          </Suspense>
+        )}
+
+        {!isSheetActive && (
+          activeTab === undefined || ActiveDocView === undefined ? (
+            <HomePage
+              onOpenDialog={() => void openDialog()}
+              onNewSheet={createNewSheet}
+              onOpenPath={(p) => void openPath(p)}
+              onRemoveRecent={(p) => void window.kaijuan.recent.remove(p).then(setRecent)}
+              onClearMissingRecent={() => void window.kaijuan.recent.clearMissing().then(setRecent)}
+            />
+          ) : (
+            <ActiveDocView
+              key={activeTab.id}
+              docId={activeTab.id}
+              path={activeTab.path}
+              onOpenPath={(p) => void openPath(p)}
+              onReplaceDocumentBytes={(bytes, opts) => replaceDocumentBytes(activeTab.id, bytes, opts)}
+            />
+          )
         )}
 
         {dragOver && (
           <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-blue-500 bg-blue-50/70 text-sm font-medium text-blue-700">
-            松开鼠标以打开 PDF 文档
+            松开鼠标以打开 PDF 或表格文档
           </div>
         )}
       </main>
 
-      <StatusBar module={activeModule} />
+      {!isSheetActive && <StatusBar module={activeModule} />}
       <AboutDialog />
       <MergeDialog onOpenPath={(p) => void openPath(p)} />
       <ImagesToPdfDialog onOpenPath={(p) => void openPath(p)} />

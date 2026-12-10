@@ -9,6 +9,12 @@ import type { TabItem } from './tabs.ts';
 
 export type SaveChoiceDialogState =
   | { kind: 'signature'; tabName: string; resolve: (choice: 'overwrite' | 'save-as' | 'cancel') => void }
+  | {
+      kind: 'sheets-unsupported';
+      tabName: string;
+      features: string[];
+      resolve: (choice: 'overwrite' | 'save-as' | 'cancel') => void;
+    }
   | { kind: 'conflict'; tabName: string; resolve: (choice: 'overwrite' | 'save-as' | 'cancel') => void }
   | { kind: 'locked'; tabName: string; resolve: (choice: 'save-as' | 'cancel') => void }
   | { kind: 'close-tab'; tabName: string; resolve: (choice: 'save' | 'discard' | 'cancel') => void };
@@ -53,6 +59,47 @@ export function SaveChoiceDialog({
               className="rounded bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700"
             >
               仍要覆盖保存
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (dialog.kind === 'sheets-unsupported') {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div
+          data-testid="dialog-sheets-unsupported"
+          className="w-full max-w-md space-y-4 rounded-xl bg-white p-5 text-sm text-zinc-800 shadow-xl"
+        >
+          <h3 className="text-base font-semibold text-amber-800">直接覆盖可能丢失原文件中的复杂对象</h3>
+          <p className="text-xs leading-relaxed text-zinc-600">
+            「{dialog.tabName}」包含当前版本暂未完整编辑支持的原生对象：
+            <span className="font-semibold text-amber-900">{dialog.features.join('、')}</span>。
+            直接覆盖保存会仅保留表格数据、公式与基础样式，上述对象将丢失。为保护原件，建议选择「另存为副本」。
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => dialog.resolve('cancel')}
+              className="rounded border border-zinc-300 px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => dialog.resolve('save-as')}
+              className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+            >
+              另存为副本（推荐）
+            </button>
+            <button
+              type="button"
+              onClick={() => dialog.resolve('overwrite')}
+              className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+            >
+              仍覆盖原文件
             </button>
           </div>
         </div>

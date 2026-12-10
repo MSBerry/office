@@ -126,7 +126,11 @@ export function registerIpc(deps: IpcDeps): void {
   ipcMain.handle(CH.dialogOpenFile, async (): Promise<string | undefined> => {
     const result = await dialog.showOpenDialog({
       properties: ['openFile'],
-      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+      filters: [
+        { name: '所有支持文档（PDF / 表格）', extensions: ['pdf', 'xlsx', 'csv', 'tsv'] },
+        { name: 'PDF 文档', extensions: ['pdf'] },
+        { name: '电子表格（.xlsx / .csv / .tsv）', extensions: ['xlsx', 'csv', 'tsv'] },
+      ],
     });
     return result.canceled ? undefined : result.filePaths[0];
   });
@@ -186,7 +190,7 @@ export function registerIpc(deps: IpcDeps): void {
     const stat = statSync(real);
     const token = files.authorize(real);
     noteOpened(real);
-    const hasSignature = detectSignatureSafe(real);
+    const hasSignature = extname(real).toLowerCase() === '.pdf' ? detectSignatureSafe(real) : false;
     log.info(`授权读取 ${real}`);
     return {
       url: `${FILE_SCHEME}://${token}`,
@@ -228,7 +232,7 @@ export function registerIpc(deps: IpcDeps): void {
     const picked = await dialog.showSaveDialog({
       title: req.title ?? '另存为',
       defaultPath: req.defaultPath,
-      filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+      filters: req.filters && req.filters.length > 0 ? req.filters : [{ name: 'PDF 文档', extensions: ['pdf'] }],
     });
     if (picked.canceled || picked.filePath === undefined) {
       return { ok: false, cancelled: true };
@@ -340,6 +344,8 @@ export function registerIpc(deps: IpcDeps): void {
     'encrypt',
     'decrypt',
     'ocr',
+    'sheets-open',
+    'sheets-serialize',
   ]);
 
   ipcMain.handle(CH.jobsRun, async (_e, request: unknown): Promise<JobResult> => {
@@ -347,9 +353,9 @@ export function registerIpc(deps: IpcDeps): void {
     if (typeof req?.kind !== 'string' || !ALLOWED_JOB_KINDS.has(req.kind)) {
       return { ok: false, error: `未知任务类型 ${String((req as { kind?: unknown })?.kind)}` };
     }
-    // ⚠️ 只记任务类型，绝不记录密码或请求明细（设计 §8）
+    // ⚠️ 只记任务类型，绝不记录密码、单元格内容或公式明细（设计 §8）
     log.info(`派任务 ${req.kind}`);
-    return runJob(req, {
+    const result = await runJob(req, {
       onProgress: (progress) => {
         const win = deps.window();
         if (win !== undefined && !win.isDestroyed()) {
@@ -357,6 +363,10 @@ export function registerIpc(deps: IpcDeps): void {
         }
       },
     });
+    if (result.ok && result.kind === 'sheets-open') {
+      noteOpened(result.path);
+    }
+    return result;
   });
 
   ipcMain.handle(CH.jobsCancel, (_e, jobId: unknown): boolean => {
