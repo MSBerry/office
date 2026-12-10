@@ -110,10 +110,16 @@ export type SaveFileResult =
   | { ok: false; reason: 'locked'; error: string }
   | { ok: false; reason: 'io-error'; error: string };
 
+export interface SaveDialogFilter {
+  name: string;
+  extensions: string[];
+}
+
 export interface SaveAsRequest {
   bytes: Uint8Array;
   defaultPath?: string;
   title?: string;
+  filters?: SaveDialogFilter[];
 }
 
 export type SaveAsResult =

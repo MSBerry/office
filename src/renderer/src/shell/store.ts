@@ -3,6 +3,7 @@
 // 一律在功能区和状态栏里直接读 EmbedPDF 自己的 hooks。
 import { create } from 'zustand';
 import type { AppInfo, FileStamp, RecentItem, RecoverySnapshot, UpdaterStatus } from '@shared/ipc.ts';
+import type { SheetSourceFormat } from '@shared/sheets.ts';
 import {
   memoryNoticeForTabs,
   nextActiveAfterClose,
@@ -51,7 +52,14 @@ export interface ShellState {
   stepTabHistory(id: string, direction: 'undo' | 'redo'): void;
   markTabSaved(
     id: string,
-    updates: { path: string; name: string; stamp: FileStamp; clearSignature?: boolean },
+    updates: {
+      path: string;
+      name: string;
+      stamp: FileStamp;
+      clearSignature?: boolean;
+      clearUnsupported?: boolean;
+      sourceFormat?: SheetSourceFormat;
+    },
   ): void;
   setSidebarPanel(panel: SidebarPanel): void;
   toggleSidebarPanel(panel: 'thumbnails' | 'outline'): void;
@@ -110,11 +118,13 @@ export const useShellStore = create<ShellState>((set, get) => ({
 
   addOrActivateTab: (tab) => {
     const state = get();
-    const key = normalizePathKey(tab.path);
-    const existing = state.tabs.find((t) => normalizePathKey(t.path) === key);
-    if (existing !== undefined) {
-      set({ activeTabId: existing.id, searchOpen: false });
-      return { existed: true, tab: existing };
+    if (!tab.untitled && tab.path !== '') {
+      const key = normalizePathKey(tab.path);
+      const existing = state.tabs.find((t) => !t.untitled && t.path !== '' && normalizePathKey(t.path) === key);
+      if (existing !== undefined) {
+        set({ activeTabId: existing.id, searchOpen: false });
+        return { existed: true, tab: existing };
+      }
     }
     const normalized: TabItem = {
       ...tab,
@@ -198,7 +208,10 @@ export const useShellStore = create<ShellState>((set, get) => ({
           name: updates.name,
           sizeBytes: updates.stamp.size,
           mtimeMs: updates.stamp.mtimeMs,
+          untitled: false,
+          sourceFormat: updates.sourceFormat ?? tab.sourceFormat,
           hasSignature: updates.clearSignature ? false : tab.hasSignature,
+          unsupportedFeatures: updates.clearUnsupported ? [] : tab.unsupportedFeatures,
           dirty: false,
           structuralDirty: false,
           savedDepth: depth,

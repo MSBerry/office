@@ -58,7 +58,7 @@ nsis:
   artifactName: ${name}-${version}-setup.${ext}
   uninstallDisplayName: 开卷办公
 
-# 注册 .pdf 关联。Win10 以后程序不能自己设成默认打开方式，
+# 注册 .pdf / .xlsx / .csv 关联。Win10 以后程序不能自己设成默认打开方式，
 # 要用户在「打开方式」里选一次（设计 §5，界面上要写明）。
 fileAssociations:
   - ext: pdf
@@ -66,6 +66,16 @@ fileAssociations:
     description: PDF 文档
     role: Editor
     icon: build/pdf.ico
+  - ext: xlsx
+    name: Excel 工作簿
+    description: Excel 电子表格 (.xlsx)
+    role: Editor
+    icon: build/icon.ico
+  - ext: csv
+    name: CSV 表格
+    description: 逗号分隔值表格 (.csv)
+    role: Editor
+    icon: build/icon.ico
 
 publish:
   provider: github

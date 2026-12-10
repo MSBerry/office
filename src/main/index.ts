@@ -2,7 +2,7 @@
 import { BrowserWindow, app } from 'electron';
 import { join } from 'node:path';
 import { CH } from '../shared/ipc.ts';
-import { pdfPathFromArgv } from './argv.ts';
+import { openablePathFromArgv } from './argv.ts';
 import { createAuthorizedFiles } from './authorized-files.ts';
 import { runJob } from './jobs.ts';
 import { createLogger } from './logger.ts';
@@ -23,7 +23,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
-    const path = pdfPathFromArgv(argv);
+    const path = openablePathFromArgv(argv);
     if (win === undefined) return;
     if (win.isMinimized()) win.restore();
     win.focus();
@@ -75,8 +75,8 @@ if (!app.requestSingleInstanceLock()) {
       void checkForUpdates(log);
     }
 
-    // 第一次启动时双击带进来的文件
-    const first = pdfPathFromArgv(process.argv);
+    // 第一次启动时双击带进来的文件（PDF 或表格）
+    const first = openablePathFromArgv(process.argv);
     if (first !== undefined) {
       noteOpened(first);
       log.info(`启动参数带来 ${first}`);

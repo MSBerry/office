@@ -1,5 +1,6 @@
 // 任务协议：运行在独立 utilityProcess 里的重活（smoke / merge / split / pdf-to-images / images-to-pdf / compress / encrypt / decrypt）。
 import type { SplitPart } from './split-plan.ts';
+import type { CsvEncoding, SheetSourceFormat, UniverWorkbookData } from './sheets.ts';
 
 export type CompressPresetId = 'light' | 'medium' | 'strong';
 export type ImagePdfPageSize = 'a4' | 'letter' | 'image';
@@ -86,6 +87,21 @@ export interface OcrRequest {
   skipPagesWithText: boolean;
 }
 
+export interface SheetsOpenRequest {
+  kind: 'sheets-open';
+  jobId: string;
+  sourcePath: string;
+  unitId: string;
+}
+
+export interface SheetsSerializeRequest {
+  kind: 'sheets-serialize';
+  jobId: string;
+  workbook: UniverWorkbookData;
+  format: SheetSourceFormat;
+  csvEncoding?: CsvEncoding;
+}
+
 export type JobRequest =
   | SmokeRequest
   | MergeRequest
@@ -95,7 +111,9 @@ export type JobRequest =
   | CompressRequest
   | EncryptRequest
   | DecryptRequest
-  | OcrRequest;
+  | OcrRequest
+  | SheetsOpenRequest
+  | SheetsSerializeRequest;
 
 export interface JobProgress {
   jobId: string;
@@ -179,6 +197,25 @@ export interface OcrOk {
   noWorkReason?: string;
 }
 
+export interface SheetsOpenOk {
+  ok: true;
+  kind: 'sheets-open';
+  path: string;
+  name: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  sourceFormat: SheetSourceFormat;
+  csvEncoding?: CsvEncoding;
+  unsupportedFeatures: string[];
+  workbook: UniverWorkbookData;
+}
+
+export interface SheetsSerializeOk {
+  ok: true;
+  kind: 'sheets-serialize';
+  bytes: Uint8Array;
+}
+
 export interface JobFailed {
   ok: false;
   cancelled?: boolean;
@@ -195,6 +232,8 @@ export type JobResult =
   | EncryptOk
   | DecryptOk
   | OcrOk
+  | SheetsOpenOk
+  | SheetsSerializeOk
   | JobFailed;
 
 /** 主进程 ↔ 任务进程内部通信信封。 */

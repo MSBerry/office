@@ -2,9 +2,14 @@ import { useShellStore } from './store.ts';
 
 interface HomePageProps {
   onOpenDialog(): void;
+  onNewSheet(): void;
   onOpenPath(path: string): void;
   onRemoveRecent(path: string): void;
   onClearMissingRecent(): void;
+}
+
+function isSheetPath(path: string): boolean {
+  return /\.(xlsx|csv|tsv)$/i.test(path);
 }
 
 function fileNameOf(path: string): string {
@@ -31,6 +36,7 @@ function formatTime(ts: number): string {
  */
 export function HomePage({
   onOpenDialog,
+  onNewSheet,
   onOpenPath,
   onRemoveRecent,
   onClearMissingRecent,
@@ -50,16 +56,25 @@ export function HomePage({
           <div className="space-y-1">
             <h1 className="text-lg font-semibold text-zinc-900">开卷办公</h1>
             <p className="text-xs text-zinc-500">
-              本地离线 PDF 工具 · 支持将 .pdf 文件直接拖入窗口打开（Ctrl+O）
+              本地离线办公套件（PDF + 表格） · 支持将 .pdf / .xlsx / .csv 直接拖入窗口打开（Ctrl+O）
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              data-testid="btn-new-sheet"
+              onClick={onNewSheet}
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-2xs hover:bg-emerald-700 active:bg-emerald-800"
+            >
+              新建空白表格
+            </button>
+            <button
+              type="button"
+              data-testid="btn-open-file"
               onClick={onOpenDialog}
               className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-2xs hover:bg-blue-700 active:bg-blue-800"
             >
-              打开 PDF 文件
+              打开文件
             </button>
           </div>
         </div>
@@ -83,11 +98,13 @@ export function HomePage({
 
             {recent.length === 0 ? (
               <div className="px-6 py-14 text-center text-sm text-zinc-400">
-                还没有打开过 PDF。点击上方「打开 PDF 文件」，或直接把 PDF 拖进窗口。
+                还没有打开过文档。点击上方「新建空白表格」「打开文件」，或直接把 PDF / 表格拖进窗口。
               </div>
             ) : (
               <ul className="divide-y divide-zinc-100">
-                {recent.map((item) => (
+                {recent.map((item) => {
+                  const sheet = isSheetPath(item.path);
+                  return (
                   <li
                     key={item.path}
                     className={`flex items-center justify-between gap-3 px-5 py-3 text-sm ${
@@ -102,10 +119,14 @@ export function HomePage({
                     >
                       <span
                         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xs font-semibold ${
-                          item.missing ? 'bg-zinc-200 text-zinc-400' : 'bg-red-50 text-red-600'
+                          item.missing
+                            ? 'bg-zinc-200 text-zinc-400'
+                            : sheet
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-red-50 text-red-600'
                         }`}
                       >
-                        PDF
+                        {sheet ? '表格' : 'PDF'}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
@@ -144,7 +165,8 @@ export function HomePage({
                       </button>
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             )}
           </section>
@@ -209,7 +231,7 @@ export function HomePage({
 
         {/* 底部说明（设计 §5：Windows 默认程序提示） */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-          <span>提示：Windows 10/11 下可在任意 .pdf 右键「打开方式」中将开卷办公设为默认程序。</span>
+          <span>提示：Windows 10/11 下可在任意 .pdf / .xlsx / .csv 右键「打开方式」中将开卷办公设为默认程序。</span>
           {appInfo !== undefined && (
             <span>
               版本 {appInfo.version}
