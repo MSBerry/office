@@ -5,6 +5,42 @@
 export type SheetSourceFormat = 'xlsx' | 'csv' | 'tsv';
 export type CsvEncoding = 'utf-8-bom' | 'utf-8' | 'gb18030';
 
+export type SheetPaperSize = 'A4' | 'A3' | 'Letter';
+export type SheetPrintOrientation = 'portrait' | 'landscape';
+export type SheetPrintScale = 'actual' | 'fit-width' | 'fit-page';
+export type SheetPrintScope = 'active-sheet' | 'all-sheets';
+
+export interface SheetPrintOptions {
+  scope: SheetPrintScope;
+  /** scope === 'active-sheet' 时指定要打印/导出的工作表 ID（缺省取第一个可见工作表） */
+  sheetId?: string;
+  paperSize: SheetPaperSize;
+  orientation: SheetPrintOrientation;
+  scale: SheetPrintScale;
+  /** 无显式边框的单元格是否显示浅灰网格线 */
+  showGridlines: boolean;
+  /** 是否显示 A/B/C 列标与 1/2/3 行号 */
+  showRowColHeaders: boolean;
+  /** 每页顶部重复打印的标题行数（0 表示不重复） */
+  repeatHeaderRows: number;
+  /** 页边距（毫米，默认 10mm） */
+  marginMm?: number;
+  /** 是否在每个工作表顶部打印工作表名称 */
+  showSheetTitle?: boolean;
+}
+
+export const DEFAULT_SHEET_PRINT_OPTIONS: SheetPrintOptions = {
+  scope: 'active-sheet',
+  paperSize: 'A4',
+  orientation: 'landscape',
+  scale: 'fit-width',
+  showGridlines: true,
+  showRowColHeaders: false,
+  repeatHeaderRows: 0,
+  marginMm: 10,
+  showSheetTitle: false,
+};
+
 export interface SheetScanResult {
   kind: 'ok' | 'encrypted' | 'corrupt';
   /** 检出的未完整支持编辑的 OOXML 原生特性名称（用于打开提示与覆盖前防误删弹窗）。 */

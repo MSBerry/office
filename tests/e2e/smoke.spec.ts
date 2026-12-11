@@ -570,3 +570,76 @@ test('S3 全量高阶表格 Preset 加载、查找替换唤起与筛选/条件�
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('S4 表格打印弹窗、一键导出矢量 PDF 并在本应用打开检索中文、首页按类型筛选与表格转 PDF 入口', async () => {
+  if (!existsSync(SHEETS_STYLES_XLSX)) {
+    console.warn(`[test:e2e] 跳过 S4 用例：样本不存在（${SHEETS_STYLES_XLSX}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-s4-e2e-'));
+  const stylesCopy = join(workDir, 'styles-s4.xlsx');
+  copyFileSync(SHEETS_STYLES_XLSX, stylesCopy);
+  const expectedPdf = join(workDir, 'styles-s4_转PDF.pdf');
+
+  const { app, cleanup } = await launchIsolated([stylesCopy]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('sheets-workspace')).toBeVisible({ timeout: 25_000 });
+
+    // 1. Ctrl+P 唤起表格打印设置弹窗，取消后正常关闭
+    await win.keyboard.press('Control+p');
+    await expect(win.getByTestId('dialog-sheet-print')).toBeVisible({ timeout: 10_000 });
+    await win.getByTestId('dialog-sheet-print').getByRole('button', { name: '取消' }).click();
+    await expect(win.getByTestId('dialog-sheet-print')).toHaveCount(0);
+
+    // 2. 点击「导出 PDF」→ 自动填充同目录派生路径（绝不覆盖源 .xlsx）→ 一键导出矢量 PDF
+    await win.getByTestId('sheets-btn-export-pdf').click();
+    await expect(win.getByTestId('dialog-sheet-export-pdf')).toBeVisible();
+    await expect(win.getByTestId('input-sheet-pdf-output')).toHaveValue(expectedPdf);
+    await win.getByTestId('input-repeat-header-rows').fill('2');
+    await win.getByTestId('btn-confirm-sheet-export-pdf').click();
+
+    await expect(win.getByTestId('sheet-pdf-result-box')).toContainText('已导出矢量 PDF', { timeout: 25_000 });
+    expect(existsSync(expectedPdf)).toBe(true);
+    const pdfBuf = readFileSync(expectedPdf);
+    expect(pdfBuf.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(pdfBuf.byteLength).toBeGreaterThan(5_000);
+
+    // 3. 点击「在开卷办公中打开」→ 同窗口内红标 PDF 标签直接打开，PDFium 渲染 1 页且 Ctrl+F 可搜中文与金额
+    await win.getByTestId('btn-open-exported-pdf').click();
+    await expect(win.getByTestId('status-page')).toContainText('共 1 页', { timeout: 20_000 });
+    await expect(win.locator('[data-kind="sheets"]')).toHaveCount(1);
+    await expect(win.locator('[data-kind="pdf"]')).toHaveCount(1);
+
+    await win.keyboard.press('Control+f');
+    await win.getByLabel('查找文字').fill('基础平台研发部');
+    await expect(win.getByTestId('search-counter')).not.toHaveText('0 / 0', { timeout: 15_000 });
+    await win.getByLabel('查找文字').fill('12,580.50');
+    await expect(win.getByTestId('search-counter')).not.toHaveText('0 / 0', { timeout: 15_000 });
+    await win.getByLabel('关闭搜索').click();
+
+    // 4. 切回首页，验证最近文件「全部 / PDF / 表格」筛选与「表格转 PDF」快捷入口
+    await win.getByTestId('tab-home').click();
+    await expect(win.getByTestId('btn-open-sheet-to-pdf')).toBeVisible();
+    const recentList = win.getByTestId('recent-list');
+    await expect(recentList).toContainText('styles-s4.xlsx');
+    await expect(recentList).toContainText('styles-s4_转PDF.pdf');
+
+    await win.getByTestId('recent-filter-pdf').click();
+    await expect(recentList).toContainText('styles-s4_转PDF.pdf');
+    await expect(recentList).not.toContainText('styles-s4.xlsx');
+
+    await win.getByTestId('recent-filter-sheets').click();
+    await expect(recentList).toContainText('styles-s4.xlsx');
+    await expect(recentList).not.toContainText('styles-s4_转PDF.pdf');
+
+    await win.getByTestId('recent-filter-all').click();
+    await expect(recentList).toContainText('styles-s4.xlsx');
+    await expect(recentList).toContainText('styles-s4_转PDF.pdf');
+  } finally {
+    await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

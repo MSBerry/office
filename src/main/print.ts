@@ -1,10 +1,20 @@
 // 设计 §7.1：打印必须用 PDFium 渲染出的页面图像交给隐藏窗口调系统打印框，
 // 绝不把原 PDF 交给 Chromium 内置 PDF 打印机（那会换引擎导致所见非所得）。
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, dialog } from 'electron';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { PrintImagesRequest, PrintPageImage, PrintResult } from '../shared/ipc.ts';
+import { basename, join, resolve } from 'node:path';
+import type {
+  ExportSheetPdfRequest,
+  ExportSheetPdfResult,
+  PrintImagesRequest,
+  PrintPageImage,
+  PrintResult,
+  PrintSheetRequest,
+} from '../shared/ipc.ts';
+import type { SheetPrintOptions, UniverWorkbookData } from '../shared/sheets.ts';
+import { buildSheetPrintHtml } from '../sheets-io/print-html.ts';
+import { atomicWriteFile } from './atomic-write.ts';
 import type { Logger } from './logger.ts';
 
 function escapeHtml(text: string): string {
@@ -86,5 +96,141 @@ export async function printRenderedImages(request: PrintImagesRequest, log: Logg
   } finally {
     if (win !== undefined && !win.isDestroyed()) win.destroy();
     rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function withHiddenSheetWindow<T>(
+  html: string,
+  fn: (win: BrowserWindow) => Promise<T>,
+): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), 'kaijuan-sheet-print-'));
+  const htmlPath = join(dir, 'sheet-print.html');
+  let win: BrowserWindow | undefined;
+  try {
+    writeFileSync(htmlPath, html, 'utf8');
+    win = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 900,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    await win.loadFile(htmlPath);
+    await win.webContents.executeJavaScript('document.fonts ? document.fonts.ready.then(() => true) : true');
+    return await fn(win);
+  } finally {
+    if (win !== undefined && !win.isDestroyed()) win.destroy();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** 表格真机打印：将排版后的 HTML 交给隐藏沙箱窗口调起系统打印框。 */
+export async function printSheetWorkbook(request: PrintSheetRequest, log: Logger): Promise<PrintResult> {
+  const doc = buildSheetPrintHtml(request.workbook, request.options, request.title);
+  if (doc.sheetCount === 0) return { ok: false, error: '没有可打印的工作表' };
+
+  try {
+    const outcome = await withHiddenSheetWindow(doc.html, (win) =>
+      new Promise<PrintResult>((resolvePrint) => {
+        win.webContents.print(
+          {
+            silent: false,
+            printBackground: true,
+            landscape: doc.landscape,
+            pageSize: doc.paperSize,
+          },
+          (success, failureReason) => {
+            if (success) {
+              resolvePrint({ ok: true });
+            } else if (failureReason === 'cancelled' || failureReason === 'canceled') {
+              resolvePrint({ ok: false, cancelled: true });
+            } else {
+              resolvePrint({ ok: false, error: failureReason || '打印未完成' });
+            }
+          },
+        );
+      }),
+    );
+
+    if (outcome.ok) log.info(`打印表格完成 ${request.title}（${doc.sheetCount} 个工作表）`);
+    else if (!outcome.cancelled) log.error(`打印表格失败 ${request.title}`, outcome.error);
+    return outcome;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log.error(`打印表格异常 ${request.title}`, err);
+    return { ok: false, error: message };
+  }
+}
+
+/** 将工作簿渲染为矢量 PDF 字节（Chromium printToPDF，文字可选中可检索）。 */
+export async function renderSheetToPdfBytes(
+  workbook: UniverWorkbookData,
+  options: SheetPrintOptions,
+  title: string,
+): Promise<{ bytes: Uint8Array; sheetCount: number }> {
+  const doc = buildSheetPrintHtml(workbook, options, title);
+  if (doc.sheetCount === 0) throw new Error('没有可导出的工作表');
+
+  const pdfBuffer = await withHiddenSheetWindow(doc.html, (win) =>
+    win.webContents.printToPDF({
+      landscape: doc.landscape,
+      pageSize: doc.paperSize,
+      printBackground: true,
+      preferCSSPageSize: true,
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+    }),
+  );
+  return { bytes: new Uint8Array(pdfBuffer), sheetCount: doc.sheetCount };
+}
+
+/** 表格一键导出为矢量 PDF，原子落盘且绝不覆盖源文件。 */
+export async function exportSheetWorkbookToPdf(
+  request: ExportSheetPdfRequest,
+  log: Logger,
+): Promise<ExportSheetPdfResult> {
+  try {
+    let targetPath = request.outputPath?.trim();
+    if (!targetPath) {
+      const picked = await dialog.showSaveDialog({
+        title: '导出为 PDF',
+        defaultPath: request.defaultPath,
+        filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+      });
+      if (picked.canceled || !picked.filePath) {
+        return { ok: false, cancelled: true };
+      }
+      targetPath = picked.filePath;
+    }
+
+    if (!targetPath.toLowerCase().endsWith('.pdf')) {
+      targetPath = `${targetPath}.pdf`;
+    }
+
+    if (request.sourcePath && resolve(targetPath).toLowerCase() === resolve(request.sourcePath).toLowerCase()) {
+      return { ok: false, error: '输出路径不能覆盖源文件，请选择其他文件名' };
+    }
+
+    const { bytes, sheetCount } = await renderSheetToPdfBytes(request.workbook, request.options, request.title);
+    const writeRes = atomicWriteFile(targetPath, bytes, { force: true });
+    if (!writeRes.ok) {
+      const errMsg = writeRes.reason === 'external-conflict' ? '文件冲突' : writeRes.error;
+      log.error(`导出表格 PDF 写盘失败 ${targetPath}`, errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    log.info(`表格导出 PDF 完成 ${writeRes.path}（${sheetCount} 个工作表，${bytes.byteLength} 字节）`);
+    return {
+      ok: true,
+      outputPath: writeRes.path,
+      name: basename(writeRes.path),
+      bytes: bytes.byteLength,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log.error(`表格导出 PDF 异常 ${request.title}`, err);
+    return { ok: false, error: message };
   }
 }
