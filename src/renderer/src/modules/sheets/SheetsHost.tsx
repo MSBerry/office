@@ -42,6 +42,7 @@ export interface SheetsHostHandle {
   activateWorkbook(unitId: string): void;
   disposeWorkbook(unitId: string): void;
   snapshotWorkbook(unitId: string): UniverWorkbookData | undefined;
+  getActiveSheetId(unitId: string): string | undefined;
   undo(): void;
   redo(): void;
 }
@@ -57,6 +58,8 @@ interface SheetsHostProps {
   onSave(): void;
   onSaveAs(): void;
   onExportCsv(): void;
+  onExportPdf(): void;
+  onPrint(): void;
 }
 
 type UniverRuntime = ReturnType<typeof createUniver>;
@@ -114,7 +117,20 @@ function focusWorkbookUnit(rt: UniverRuntime, unitId: string): void {
 }
 
 export const SheetsHost = forwardRef<SheetsHostHandle, SheetsHostProps>(function SheetsHost(
-  { visible, activeTab, onReady, onEdited, onHistoryStep, onOpenFile, onNewSheet, onSave, onSaveAs, onExportCsv },
+  {
+    visible,
+    activeTab,
+    onReady,
+    onEdited,
+    onHistoryStep,
+    onOpenFile,
+    onNewSheet,
+    onSave,
+    onSaveAs,
+    onExportCsv,
+    onExportPdf,
+    onPrint,
+  },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -265,6 +281,13 @@ export const SheetsHost = forwardRef<SheetsHostHandle, SheetsHostProps>(function
         return wb.save() as unknown as UniverWorkbookData;
       },
 
+      getActiveSheetId(unitId: string): string | undefined {
+        const rt = runtimeRef.current;
+        if (!rt) return undefined;
+        const wb = rt.univerAPI.getWorkbook(unitId);
+        return wb?.getActiveSheet()?.getSheetId();
+      },
+
       undo(): void {
         const rt = runtimeRef.current;
         if (!rt) return;
@@ -325,6 +348,24 @@ export const SheetsHost = forwardRef<SheetsHostHandle, SheetsHostProps>(function
           className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 hover:bg-zinc-100"
         >
           导出 CSV
+        </button>
+        <button
+          type="button"
+          data-testid="sheets-btn-export-pdf"
+          onClick={onExportPdf}
+          title="导出表格为矢量 PDF（可在本应用打开检索）"
+          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 hover:bg-zinc-100"
+        >
+          导出 PDF
+        </button>
+        <button
+          type="button"
+          data-testid="sheets-btn-print"
+          onClick={onPrint}
+          title="打印表格 (Ctrl+P)"
+          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 hover:bg-zinc-100"
+        >
+          打印
         </button>
         <span className="mx-1 h-4 w-px bg-zinc-300" aria-hidden="true" />
         <button

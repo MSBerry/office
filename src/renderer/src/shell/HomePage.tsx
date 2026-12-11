@@ -1,8 +1,12 @@
+import { useState } from 'react';
 import { useShellStore } from './store.ts';
+
+type RecentFilter = 'all' | 'pdf' | 'sheets';
 
 interface HomePageProps {
   onOpenDialog(): void;
   onNewSheet(): void;
+  onSheetToPdf(): void;
   onOpenPath(path: string): void;
   onRemoveRecent(path: string): void;
   onClearMissingRecent(): void;
@@ -37,6 +41,7 @@ function formatTime(ts: number): string {
 export function HomePage({
   onOpenDialog,
   onNewSheet,
+  onSheetToPdf,
   onOpenPath,
   onRemoveRecent,
   onClearMissingRecent,
@@ -46,7 +51,16 @@ export function HomePage({
   const setMergeOpen = useShellStore((s) => s.setMergeOpen);
   const setImagesToPdfOpen = useShellStore((s) => s.setImagesToPdfOpen);
   const setCompressTarget = useShellStore((s) => s.setCompressTarget);
+  const [recentFilter, setRecentFilter] = useState<RecentFilter>('all');
+
   const missingCount = recent.filter((item) => item.missing).length;
+  const pdfCount = recent.filter((item) => !isSheetPath(item.path)).length;
+  const sheetCount = recent.filter((item) => isSheetPath(item.path)).length;
+  const filteredRecent = recent.filter((item) => {
+    if (recentFilter === 'pdf') return !isSheetPath(item.path);
+    if (recentFilter === 'sheets') return isSheetPath(item.path);
+    return true;
+  });
 
   return (
     <div className="flex h-full flex-col overflow-auto bg-zinc-50 px-8 py-7 text-zinc-800">
@@ -83,8 +97,33 @@ export function HomePage({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_260px]">
           {/* 最近文件 */}
           <section className="rounded-xl border border-zinc-200 bg-white shadow-2xs">
-            <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-3">
-              <h2 className="text-sm font-semibold text-zinc-800">最近文件</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 px-5 py-3">
+              <div className="flex items-center gap-3">
+                <h2 className="text-sm font-semibold text-zinc-800">最近文件</h2>
+                <div className="flex items-center rounded-lg bg-zinc-100 p-0.5 text-xs">
+                  {(
+                    [
+                      { id: 'all', label: `全部 (${recent.length})` },
+                      { id: 'pdf', label: `PDF (${pdfCount})` },
+                      { id: 'sheets', label: `表格 (${sheetCount})` },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      data-testid={`recent-filter-${f.id}`}
+                      onClick={() => setRecentFilter(f.id)}
+                      className={`rounded-md px-2 py-0.5 transition-colors ${
+                        recentFilter === f.id
+                          ? 'bg-white font-medium text-zinc-900 shadow-2xs'
+                          : 'text-zinc-500 hover:text-zinc-800'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               {missingCount > 0 && (
                 <button
                   type="button"
@@ -100,9 +139,13 @@ export function HomePage({
               <div className="px-6 py-14 text-center text-sm text-zinc-400">
                 还没有打开过文档。点击上方「新建空白表格」「打开文件」，或直接把 PDF / 表格拖进窗口。
               </div>
+            ) : filteredRecent.length === 0 ? (
+              <div className="px-6 py-12 text-center text-sm text-zinc-400">
+                当前分类下暂无最近文件。
+              </div>
             ) : (
-              <ul className="divide-y divide-zinc-100">
-                {recent.map((item) => {
+              <ul className="divide-y divide-zinc-100" data-testid="recent-list">
+                {filteredRecent.map((item) => {
                   const sheet = isSheetPath(item.path);
                   return (
                   <li
@@ -222,6 +265,23 @@ export function HomePage({
                   <div className="text-sm font-medium text-zinc-900">批量压缩 PDF</div>
                   <div className="mt-0.5 text-xs text-zinc-500">
                     一次选择多份 PDF 分别减小体积，保留原文件
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-open-sheet-to-pdf"
+                onClick={onSheetToPdf}
+                className="flex w-full items-start gap-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 text-left transition-colors hover:border-teal-300 hover:bg-teal-50/50"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-teal-100 text-sm font-semibold text-teal-700">
+                  表
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-zinc-900">表格转 PDF</div>
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    将 .xlsx / .csv 转为可检索矢量 PDF，支持横向适宽
                   </div>
                 </div>
               </button>

@@ -4,10 +4,13 @@ import { CH } from '../shared/ipc.ts';
 import type {
   AppInfo,
   AuthorizedFile,
+  ExportSheetPdfRequest,
+  ExportSheetPdfResult,
   KaijuanApi,
   PageNumberOptions,
   PrintImagesRequest,
   PrintResult,
+  PrintSheetRequest,
   RecentItem,
   RecoverySaveRequest,
   RecoverySaveSheetRequest,
@@ -65,6 +68,7 @@ const api: KaijuanApi = {
       ipcRenderer.invoke(CH.dialogOpenDirectory, defaultPath, title) as Promise<string | undefined>,
     openImage: (title) => ipcRenderer.invoke(CH.dialogOpenImage, title) as Promise<string | undefined>,
     openImages: (title) => ipcRenderer.invoke(CH.dialogOpenImages, title) as Promise<string[]>,
+    openSheet: (title) => ipcRenderer.invoke(CH.dialogOpenSheet, title) as Promise<string | undefined>,
   },
   files: {
     authorize: (path) => ipcRenderer.invoke(CH.fileAuthorize, path) as Promise<AuthorizedFile>,
@@ -95,6 +99,11 @@ const api: KaijuanApi = {
   },
   print: {
     images: (request: PrintImagesRequest) => ipcRenderer.invoke(CH.printImages, request) as Promise<PrintResult>,
+    sheet: (request: PrintSheetRequest) => ipcRenderer.invoke(CH.printSheet, request) as Promise<PrintResult>,
+  },
+  sheets: {
+    exportPdf: (request: ExportSheetPdfRequest) =>
+      ipcRenderer.invoke(CH.sheetsExportPdf, request) as Promise<ExportSheetPdfResult>,
   },
   log: {
     write: (message) => ipcRenderer.send(CH.logWrite, message),

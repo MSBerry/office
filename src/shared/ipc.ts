@@ -1,6 +1,6 @@
 // 主进程与渲染进程之间的全部约定。通道名只在这里出现，别在各处写字面量。
 import type { JobProgress, JobRequest, JobResult } from './jobs.ts';
-import type { CsvEncoding, SheetSourceFormat, UniverWorkbookData } from './sheets.ts';
+import type { CsvEncoding, SheetPrintOptions, SheetSourceFormat, UniverWorkbookData } from './sheets.ts';
 import type { PageNumberOptions, WatermarkOptions } from './watermark-layout.ts';
 
 export type { PageNumberOptions, WatermarkOptions };
@@ -30,6 +30,7 @@ export const CH = {
   dialogOpenDirectory: 'dialog:openDirectory',
   dialogOpenImage: 'dialog:openImage',
   dialogOpenImages: 'dialog:openImages',
+  dialogOpenSheet: 'dialog:openSheet',
   fileAuthorize: 'file:authorize',
   fileRevoke: 'file:revoke',
   fileSave: 'file:save',
@@ -46,6 +47,8 @@ export const CH = {
   recentRemove: 'recent:remove',
   recentClearMissing: 'recent:clearMissing',
   printImages: 'print:images',
+  printSheet: 'print:sheet',
+  sheetsExportPdf: 'sheets:exportPdf',
   logWrite: 'log:write',
   logRevealFolder: 'log:revealFolder',
   shellOpenPath: 'shell:openPath',
@@ -185,6 +188,28 @@ export interface PrintResult {
   error?: string;
 }
 
+export interface PrintSheetRequest {
+  title: string;
+  workbook: UniverWorkbookData;
+  options: SheetPrintOptions;
+}
+
+export interface ExportSheetPdfRequest {
+  title: string;
+  workbook: UniverWorkbookData;
+  options: SheetPrintOptions;
+  /** 指定输出路径时直接原子写入；缺省时弹出系统「另存为 PDF」对话框。 */
+  outputPath?: string;
+  defaultPath?: string;
+  /** 源文件路径（用于防护，绝不允许覆盖源文件）。 */
+  sourcePath?: string;
+}
+
+export type ExportSheetPdfResult =
+  | { ok: true; outputPath: string; name: string; bytes: number }
+  | { ok: false; cancelled: true }
+  | { ok: false; error: string };
+
 export interface KaijuanApi {
   window: {
     minimize(): void;
@@ -210,6 +235,7 @@ export interface KaijuanApi {
     openDirectory(defaultPath?: string, title?: string): Promise<string | undefined>;
     openImage(title?: string): Promise<string | undefined>;
     openImages(title?: string): Promise<string[]>;
+    openSheet(title?: string): Promise<string | undefined>;
   };
   files: {
     authorize(path: string): Promise<AuthorizedFile>;
@@ -237,6 +263,10 @@ export interface KaijuanApi {
   };
   print: {
     images(request: PrintImagesRequest): Promise<PrintResult>;
+    sheet(request: PrintSheetRequest): Promise<PrintResult>;
+  };
+  sheets: {
+    exportPdf(request: ExportSheetPdfRequest): Promise<ExportSheetPdfResult>;
   };
   log: {
     write(message: string): void;

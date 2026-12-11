@@ -15,6 +15,10 @@ import { pdfModule } from '@renderer/modules/pdf/PdfModule.tsx';
 import { createPdfPlugins } from '@renderer/modules/pdf/plugins.ts';
 import { SignatureFlattenToken } from '@renderer/modules/pdf/signature-flatten-plugin.ts';
 import { ExportCsvDialog } from '@renderer/modules/sheets/ExportCsvDialog.tsx';
+import {
+  PrintExportPdfDialog,
+  type SheetPrintDialogMode,
+} from '@renderer/modules/sheets/PrintExportPdfDialog.tsx';
 import type { SheetsHostHandle } from '@renderer/modules/sheets/SheetsHost.tsx';
 import { AboutDialog } from './AboutDialog.tsx';
 import { CompressDialog } from './CompressDialog.tsx';
@@ -108,6 +112,13 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const [exportCsvState, setExportCsvState] = useState<{
     sourceName: string;
     sourcePath: string;
+    workbook: UniverWorkbookData;
+  } | null>(null);
+  const [sheetPrintState, setSheetPrintState] = useState<{
+    mode: SheetPrintDialogMode;
+    sourceName: string;
+    sourcePath: string;
+    activeSheetId?: string;
     workbook: UniverWorkbookData;
   } | null>(null);
 
@@ -435,6 +446,54 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     const picked = await window.kaijuan.dialog.openFile();
     if (picked !== undefined) await openPath(picked);
   }, [openPath]);
+
+  const openSheetPrintDialog = useCallback(
+    (tabId: string, mode: SheetPrintDialogMode): void => {
+      const tab = useShellStore.getState().tabs.find((t) => t.id === tabId);
+      if (!tab || tab.kind !== 'sheets') return;
+      const snapshot = sheetsHostRef.current?.snapshotWorkbook(tab.id);
+      if (snapshot === undefined) {
+        setToastError('无法读取当前表格内容，请稍后重试。');
+        return;
+      }
+      setSheetPrintState({
+        mode,
+        sourceName: tab.name,
+        sourcePath: tab.path,
+        activeSheetId: sheetsHostRef.current?.getActiveSheetId(tab.id),
+        workbook: snapshot,
+      });
+    },
+    [setToastError],
+  );
+
+  const openHomeSheetToPdf = useCallback(async (): Promise<void> => {
+    setToastError(null);
+    const picked = await window.kaijuan.dialog.openSheet('选择要转为 PDF 的表格文件');
+    if (picked === undefined) return;
+    try {
+      const unitId = `sheet-topdf-${Date.now()}`;
+      const res = await window.kaijuan.jobs.run({
+        kind: 'sheets-open',
+        jobId: `job-${unitId}`,
+        sourcePath: picked,
+        unitId,
+      });
+      if (!res.ok || res.kind !== 'sheets-open') {
+        setToastError(res.ok ? '读取表格失败' : res.error);
+        return;
+      }
+      setSheetPrintState({
+        mode: 'export-pdf',
+        sourceName: res.name,
+        sourcePath: res.path,
+        activeSheetId: res.workbook.sheetOrder[0],
+        workbook: res.workbook,
+      });
+    } catch (err) {
+      setToastError(`读取表格失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [setToastError]);
 
   const selectTab = useCallback(
     (id: string): void => {
@@ -912,6 +971,11 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         void requestCloseTab(curTabId);
         return;
       }
+      if (key === 'p' && curTab?.kind === 'sheets') {
+        e.preventDefault();
+        openSheetPrintDialog(curTabId, 'print');
+        return;
+      }
       // 表格标签的 Ctrl+Z/Y/F 等交由 Univer 原生处理，避免外壳抢占快捷键
       if (curTab?.kind !== 'pdf') return;
       if (key === 'z' && !isEditableFocus(e.target)) {
@@ -940,7 +1004,17 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [createNewSheet, history, openDialog, requestCloseTab, saveTab, setPrintOpen, setSearchOpen, stage]);
+  }, [
+    createNewSheet,
+    history,
+    openDialog,
+    openSheetPrintDialog,
+    requestCloseTab,
+    saveTab,
+    setPrintOpen,
+    setSearchOpen,
+    stage,
+  ]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const isSheetActive = activeTab?.kind === 'sheets';
@@ -1103,6 +1177,12 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
                   workbook: snapshot,
                 });
               }}
+              onExportPdf={() => {
+                if (activeTab !== undefined) openSheetPrintDialog(activeTab.id, 'export-pdf');
+              }}
+              onPrint={() => {
+                if (activeTab !== undefined) openSheetPrintDialog(activeTab.id, 'print');
+              }}
             />
           </Suspense>
         )}
@@ -1112,6 +1192,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
             <HomePage
               onOpenDialog={() => void openDialog()}
               onNewSheet={createNewSheet}
+              onSheetToPdf={() => void openHomeSheetToPdf()}
               onOpenPath={(p) => void openPath(p)}
               onRemoveRecent={(p) => void window.kaijuan.recent.remove(p).then(setRecent)}
               onClearMissingRecent={() => void window.kaijuan.recent.clearMissing().then(setRecent)}
@@ -1148,6 +1229,18 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         workbook={exportCsvState?.workbook ?? null}
         onClose={() => setExportCsvState(null)}
         onExported={(_savedPath, savedName) => setToastSuccess(`已导出「${savedName}」`)}
+        onError={(msg) => setToastError(msg)}
+      />
+      <PrintExportPdfDialog
+        open={sheetPrintState !== null}
+        mode={sheetPrintState?.mode ?? 'export-pdf'}
+        sourceName={sheetPrintState?.sourceName ?? ''}
+        sourcePath={sheetPrintState?.sourcePath ?? ''}
+        activeSheetId={sheetPrintState?.activeSheetId}
+        workbook={sheetPrintState?.workbook ?? null}
+        onClose={() => setSheetPrintState(null)}
+        onOpenPath={(p) => void openPath(p)}
+        onPrinted={(msg) => setToastSuccess(msg)}
         onError={(msg) => setToastError(msg)}
       />
     </div>
