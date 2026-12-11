@@ -56,4 +56,24 @@ describe.skipIf(!hasSamples)('S1 真实 WPS 与 openpyxl 表格样本集成测�
     expect(re.encoding).toBe('gb18030');
     expect(JSON.stringify(re.workbook.sheets.sheet_0?.cellData)).toContain('镕、喆、堃');
   });
+
+  it('S2 styles-matrix.xlsx 真实样本高保真往返保留 4 边边框、双底边、颜色与冻结窗格', async () => {
+    const raw = new Uint8Array(readFileSync(join(SHEETS_SAMPLES, 'generated', 'styles-matrix.xlsx')));
+    const univer = await xlsxBytesToUniver(raw, 'sm-1', 'styles-matrix.xlsx');
+    const s0 = univer.sheets[univer.sheetOrder[0]!]!;
+    // 第 2 行表头有 medium 上下边框与 thin 左右边框
+    const hdrStyle = univer.styles[s0.cellData[1]?.[0]?.s as string];
+    expect(hdrStyle?.bd?.t?.s).toBe(8); // medium
+    expect(hdrStyle?.bd?.l?.s).toBe(1); // thin
+    // D7 合计有双底边
+    const totalStyle = univer.styles[s0.cellData[6]?.[3]?.s as string];
+    expect(totalStyle?.bd?.b?.s).toBe(7); // double
+
+    const bytes = await univerToXlsxBytes(univer);
+    const re = await xlsxBytesToUniver(bytes, 'sm-2', 'styles-matrix.xlsx');
+    const reS0 = re.sheets[re.sheetOrder[0]!]!;
+    expect(reS0.freeze).toEqual({ xSplit: 1, ySplit: 2, startRow: 2, startColumn: 1 });
+    const reTotalStyle = re.styles[reS0.cellData[6]?.[3]?.s as string];
+    expect(reTotalStyle?.bd?.b?.s).toBe(7);
+  });
 });

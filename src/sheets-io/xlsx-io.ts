@@ -1,6 +1,7 @@
 /**
- * .xlsx <-> Univer IWorkbookData 双向转换（基于 S0 实测胜出的 @office-kit/xlsx@0.28.0）。
- * S1 覆盖：多工作表、隐藏状态、标签色、全部基础值与公式+缓存值、合并单元格、冻结窗格、列宽行高、核心单元格样式。
+ * .xlsx <-> Univer IWorkbookData 高保真双向转换（S2：基于 @office-kit/xlsx@0.28.0 + style-map.ts）。
+ * 完整覆盖：多工作表、隐藏状态、标签色、网格线开关、全部基础值/日期/错误值/富文本、公式串+缓存值（含错误缓存值）、
+ * 主题色 theme+tint、索引色、4 边 13 种边框、对齐/换行/文本旋转、数字格式、合并单元格、冻结窗格、隐藏行列与列宽行高。
  */
 import { loadWorkbook, workbookToBytes } from '@office-kit/xlsx/io';
 import { fromBuffer } from '@office-kit/xlsx/node';
@@ -8,10 +9,15 @@ import { addWorksheet, createWorkbook, iterWorksheets, setSheetState } from '@of
 import {
   getFreezePanes,
   getMergedCells,
+  hideColumn,
+  hideRow,
   iterCells,
+  makeSheetView,
   mergeCells,
   setCell,
   setColumnWidth,
+  setDefaultColumnWidth,
+  setDefaultRowHeight,
   setFreezePanes,
   setRowHeight,
   setSheetTabColor,
@@ -20,23 +26,34 @@ import {
   isErrorValue,
   isFormulaValue,
   isRichTextValue,
+  makeErrorValue,
   makeFormula,
   richTextToString,
   type CellValue,
+  type ExcelErrorCode,
 } from '@office-kit/xlsx/cell';
 import {
   builtinFormatCode,
-  colorToHex,
   makeAlignment,
   makeFont,
   rgbColor,
   setCellAlignment,
   setCellBackgroundColor,
+  setCellBorder,
   setCellFont,
   setCellNumberFormat,
   type HorizontalAlignment,
   type VerticalAlignment,
 } from '@office-kit/xlsx/styles';
+import {
+  extractThemePalette,
+  normalizeHex6,
+  resolveXlsxColor,
+  univerBorderToXlsx,
+  univerTextRotationToXlsx,
+  xlsxBorderToUniver,
+  xlsxTextRotationToUniver,
+} from './style-map.ts';
 import {
   createBlankWorkbookData,
   type UniverCellData,
@@ -60,12 +77,10 @@ function dateToExcelSerial(d: Date, date1904 = false): number {
   return (d.getTime() - epoch) / 86_400_000;
 }
 
-function normalizeHexColor(raw?: string | null): string | undefined {
-  if (!raw) return undefined;
-  const clean = raw.replace(/^#/, '').trim();
-  if (clean.length === 8) return `#${clean.slice(2).toUpperCase()}`;
-  if (clean.length === 6) return `#${clean.toUpperCase()}`;
-  return undefined;
+const EXCEL_ERROR_RE = /^#[A-Z0-9/!]+[?!]?$/;
+
+function isExcelErrorText(v: unknown): v is ExcelErrorCode {
+  return typeof v === 'string' && EXCEL_ERROR_RE.test(v);
 }
 
 function mapHAlignToUniver(h?: string): number | undefined {
@@ -116,11 +131,21 @@ export async function xlsxBytesToUniver(
   id: string,
   name: string,
 ): Promise<UniverWorkbookData> {
+  const themePalette = extractThemePalette(bytes);
   const wb = await loadWorkbook(fromBuffer(Buffer.from(bytes)));
   const sheetOrder: string[] = [];
   const sheets: Record<string, UniverSheetData> = {};
   const styles: Record<string, UniverStyleData> = {};
   const styleIdCache = new Map<number, string | null>();
+  let fallbackDateStyleKey: string | undefined;
+
+  const ensureFallbackDateStyle = (): string => {
+    if (!fallbackDateStyleKey) {
+      fallbackDateStyleKey = 'st_date_default';
+      styles[fallbackDateStyleKey] = { n: { pattern: 'yyyy-mm-dd' } };
+    }
+    return fallbackDateStyleKey;
+  };
 
   const resolveStyleId = (xfIdx: number): string | undefined => {
     if (xfIdx <= 0) return undefined;
@@ -162,22 +187,27 @@ export async function xlsxBytesToUniver(
         uStyle.st = { s: 1 };
         hasAny = true;
       }
-      if (font.color) {
-        const hex = normalizeHexColor(colorToHex(font.color));
-        if (hex) {
-          uStyle.cl = { rgb: hex };
-          hasAny = true;
-        }
+      const fontHex = resolveXlsxColor(font.color, themePalette);
+      if (fontHex) {
+        uStyle.cl = { rgb: fontHex };
+        hasAny = true;
       }
     }
 
     const fill = xf.fillId !== undefined ? wb.styles.fills[xf.fillId] : undefined;
-    if (fill && fill.kind === 'pattern' && fill.patternType === 'solid' && fill.fgColor) {
-      const hex = normalizeHexColor(colorToHex(fill.fgColor));
-      if (hex) {
-        uStyle.bg = { rgb: hex };
+    if (fill && fill.kind === 'pattern' && fill.patternType === 'solid') {
+      const bgHex = resolveXlsxColor(fill.fgColor, themePalette);
+      if (bgHex) {
+        uStyle.bg = { rgb: bgHex };
         hasAny = true;
       }
+    }
+
+    const border = xf.borderId !== undefined ? wb.styles.borders[xf.borderId] : undefined;
+    const uBorder = xlsxBorderToUniver(border, themePalette);
+    if (uBorder) {
+      uStyle.bd = uBorder;
+      hasAny = true;
     }
 
     if (xf.alignment) {
@@ -193,6 +223,11 @@ export async function xlsxBytesToUniver(
       }
       if (xf.alignment.wrapText) {
         uStyle.tb = 3;
+        hasAny = true;
+      }
+      const tr = xlsxTextRotationToUniver(xf.alignment.textRotation);
+      if (tr) {
+        uStyle.tr = tr;
         hasAny = true;
       }
     }
@@ -232,7 +267,7 @@ export async function xlsxBytesToUniver(
       if (r + 1 > maxRow) maxRow = r + 1;
       if (c + 1 > maxCol) maxCol = c + 1;
 
-      const styleKey = resolveStyleId(cell.styleId);
+      let styleKey = resolveStyleId(cell.styleId);
       const val = cell.value;
       if (val === null && styleKey === undefined) continue;
 
@@ -251,6 +286,9 @@ export async function xlsxBytesToUniver(
           uCell = { v: val.code, t: 1 };
         } else if (val instanceof Date) {
           uCell = { v: dateToExcelSerial(val, wb.date1904), t: 2 };
+          if (styleKey === undefined) {
+            styleKey = ensureFallbackDateStyle();
+          }
         } else if (typeof val === 'number') {
           uCell = { v: val, t: 2 };
         } else if (typeof val === 'boolean') {
@@ -309,15 +347,22 @@ export async function xlsxBytesToUniver(
       }
     }
 
-    const tabColorHex = ws.sheetProperties?.tabColor
-      ? normalizeHexColor(colorToHex(ws.sheetProperties.tabColor))
-      : undefined;
+    const tabColorHex = resolveXlsxColor(ws.sheetProperties?.tabColor, themePalette);
+    const primaryView = ws.views[0];
+    const showGridlines = primaryView?.showGridLines === false ? 0 : 1;
 
     sheets[sid] = {
       id: sid,
       name: ws.title,
+      showGridlines,
       ...(ref?.state && ref.state !== 'visible' ? { hidden: 1 } : {}),
       ...(tabColorHex ? { tabColor: tabColorHex } : {}),
+      ...(ws.defaultColumnWidth !== undefined
+        ? { defaultColumnWidth: excelColWidthToPx(ws.defaultColumnWidth) }
+        : {}),
+      ...(ws.defaultRowHeight !== undefined
+        ? { defaultRowHeight: Math.round(ws.defaultRowHeight * 1.333) }
+        : {}),
       rowCount: Math.max(maxRow + 30, 200),
       columnCount: Math.max(maxCol + 8, 26),
       cellData,
@@ -356,8 +401,17 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
       setSheetState(wb, s.name, 'hidden');
     }
     if (s.tabColor) {
-      const hex = normalizeHexColor(s.tabColor);
+      const hex = normalizeHex6(s.tabColor);
       if (hex) setSheetTabColor(ws, rgbColor(hex.slice(1)));
+    }
+    if (s.defaultColumnWidth !== undefined && s.defaultColumnWidth > 0) {
+      setDefaultColumnWidth(ws, pxToExcelColWidth(s.defaultColumnWidth));
+    }
+    if (s.defaultRowHeight !== undefined && s.defaultRowHeight > 0) {
+      setDefaultRowHeight(ws, Number((s.defaultRowHeight / 1.333).toFixed(2)));
+    }
+    if (s.showGridlines === 0) {
+      ws.views.push(makeSheetView({ showGridLines: false }));
     }
 
     for (const [rKey, rowObj] of Object.entries(s.cellData ?? {})) {
@@ -371,21 +425,29 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
         let createdCell: ReturnType<typeof setCell> | undefined;
         if (cell.f && cell.f.trim().length > 0) {
           let cached: number | string | boolean | undefined;
+          let cachedValueType: 'error' | undefined;
           if (typeof cell.v === 'number') {
             cached = cell.t === 3 ? cell.v !== 0 : cell.v;
-          } else if (typeof cell.v === 'boolean' || typeof cell.v === 'string') {
+          } else if (typeof cell.v === 'boolean') {
             cached = cell.v;
+          } else if (typeof cell.v === 'string') {
+            cached = cell.v;
+            if (isExcelErrorText(cell.v)) cachedValueType = 'error';
           }
           createdCell = setCell(
             ws,
             r,
             c,
-            makeFormula(cell.f, cached !== undefined ? { cachedValue: cached } : undefined),
+            makeFormula(
+              cell.f,
+              cached !== undefined ? { cachedValue: cached, ...(cachedValueType ? { cachedValueType } : {}) } : undefined,
+            ),
           );
         } else if (cell.v !== undefined && cell.v !== null) {
           let val: CellValue;
           if (cell.t === 3) val = Boolean(cell.v);
           else if (cell.t === 2 && typeof cell.v === 'number') val = cell.v;
+          else if (isExcelErrorText(cell.v)) val = makeErrorValue(cell.v);
           else val = String(cell.v);
           createdCell = setCell(ws, r, c, val);
         }
@@ -399,7 +461,7 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
 
         if (resolvedStyle) {
           const targetCell = createdCell ?? setCell(ws, r, c, null);
-          const fontHex = normalizeHexColor(resolvedStyle.cl?.rgb);
+          const fontHex = normalizeHex6(resolvedStyle.cl?.rgb);
           if (
             resolvedStyle.ff ||
             resolvedStyle.fs !== undefined ||
@@ -424,15 +486,21 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
             );
           }
 
-          const bgHex = normalizeHexColor(resolvedStyle.bg?.rgb);
+          const bgHex = normalizeHex6(resolvedStyle.bg?.rgb);
           if (bgHex) {
             setCellBackgroundColor(wb, targetCell, rgbColor(bgHex.slice(1)));
+          }
+
+          const border = univerBorderToXlsx(resolvedStyle.bd);
+          if (border) {
+            setCellBorder(wb, targetCell, border);
           }
 
           const h = mapHAlignToXlsx(resolvedStyle.ht);
           const v = mapVAlignToXlsx(resolvedStyle.vt);
           const wrap = resolvedStyle.tb === 3;
-          if (h || v || wrap) {
+          const textRotation = univerTextRotationToXlsx(resolvedStyle.tr);
+          if (h || v || wrap || textRotation !== undefined) {
             setCellAlignment(
               wb,
               targetCell,
@@ -440,6 +508,7 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
                 ...(h ? { horizontal: h } : {}),
                 ...(v ? { vertical: v } : {}),
                 ...(wrap ? { wrapText: true } : {}),
+                ...(textRotation !== undefined ? { textRotation } : {}),
               }),
             );
           }
@@ -465,10 +534,14 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
     }
 
     for (const [cKey, dim] of Object.entries(s.columnData ?? {})) {
-      if (dim?.w !== undefined) setColumnWidth(ws, Number(cKey) + 1, pxToExcelColWidth(dim.w));
+      const col = Number(cKey) + 1;
+      if (dim?.w !== undefined) setColumnWidth(ws, col, pxToExcelColWidth(dim.w));
+      if (dim?.hd === 1) hideColumn(ws, col);
     }
     for (const [rKey, dim] of Object.entries(s.rowData ?? {})) {
-      if (dim?.h !== undefined) setRowHeight(ws, Number(rKey) + 1, Number((dim.h / 1.333).toFixed(2)));
+      const row = Number(rKey) + 1;
+      if (dim?.h !== undefined) setRowHeight(ws, row, Number((dim.h / 1.333).toFixed(2)));
+      if (dim?.hd === 1) hideRow(ws, row);
     }
   }
 

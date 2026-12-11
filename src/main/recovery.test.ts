@@ -3,7 +3,14 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { listRecoverySnapshots, removeRecoverySnapshot, writeRecoverySnapshot } from './recovery.ts';
+import { createBlankWorkbookData } from '../shared/sheets.ts';
+import {
+  listRecoverySnapshots,
+  readSheetRecoveryWorkbook,
+  removeRecoverySnapshot,
+  writeRecoverySnapshot,
+  writeSheetRecoverySnapshot,
+} from './recovery.ts';
 
 function tmpDir(): string {
   return mkdtempSync(join(tmpdir(), 'kaijuan-recovery-'));
@@ -39,6 +46,38 @@ describe('崩溃恢复副本', () => {
     writeFileSync(join(dir, 'broken.json'), '{bad json');
     writeFileSync(join(dir, 'broken.pdf'), '%PDF');
     writeFileSync(join(dir, 'orphan.json'), JSON.stringify({ docId: 'o', originalPath: 'C:\\o.pdf', name: 'o.pdf', savedAt: 1, structuralEdit: false }));
+    expect(listRecoverySnapshots(dir)).toEqual([]);
+  });
+
+  it('支持表格 gzip JSON 恢复副本写入、列出、还原与成对清理', () => {
+    const dir = tmpDir();
+    const wb = createBlankWorkbookData('sheet-rec-1', '预算.xlsx');
+    wb.sheets.sheet_0!.cellData = { 0: { 0: { v: '研发预算', t: 1 }, 1: { v: 98000, t: 2 } } };
+
+    const snap = writeSheetRecoverySnapshot(
+      dir,
+      {
+        docId: 'sheet-rec-1',
+        kind: 'sheets',
+        originalPath: 'C:\\预算.xlsx',
+        name: '预算.xlsx',
+        savedAt: 500,
+        structuralEdit: false,
+        sourceFormat: 'xlsx',
+      },
+      wb,
+    );
+
+    expect(snap.backupPath.endsWith('.sheet.gz')).toBe(true);
+    const list = listRecoverySnapshots(dir);
+    expect(list).toHaveLength(1);
+    expect(list[0]?.kind).toBe('sheets');
+    const restored = readSheetRecoveryWorkbook(list[0]!.backupPath);
+    expect(restored.sheets.sheet_0?.cellData[0]?.[0]?.v).toBe('研发预算');
+    expect(restored.sheets.sheet_0?.cellData[0]?.[1]?.v).toBe(98000);
+
+    removeRecoverySnapshot(dir, 'sheet-rec-1');
+    expect(existsSync(snap.backupPath)).toBe(false);
     expect(listRecoverySnapshots(dir)).toEqual([]);
   });
 });

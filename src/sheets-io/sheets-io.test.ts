@@ -127,4 +127,52 @@ describe('sheets-io 扫描与转换核心', () => {
     expect(s1.hidden).toBe(1);
     expect(pxToExcelColWidth(excelColWidthToPx(18))).toBeCloseTo(18, 0);
   });
+
+  it('S2 高保真往返保留 4 边边框、文本旋转、隐藏行列、网格线开关与错误值', async () => {
+    const wb = createBlankWorkbookData('wb-s2', 's2.xlsx');
+    wb.styles = {
+      st_box: {
+        bd: {
+          t: { s: 8, cl: { rgb: '#1F4E79' } },
+          b: { s: 7, cl: { rgb: '#C00000' } },
+          l: { s: 1, cl: { rgb: '#888888' } },
+          r: { s: 4, cl: { rgb: '#333333' } },
+        },
+        tr: { a: 45, v: 0 },
+      },
+    };
+    wb.sheets.sheet_0 = {
+      id: 'sheet_0',
+      name: '高保真',
+      showGridlines: 0,
+      rowCount: 100,
+      columnCount: 20,
+      cellData: {
+        0: {
+          0: { v: '斜排标题', t: 1, s: 'st_box' },
+          1: { f: '=1/0', v: '#DIV/0!', t: 1 },
+          2: { v: '#N/A', t: 1 },
+        },
+      },
+      columnData: { 2: { w: 120, hd: 1 } },
+      rowData: { 3: { h: 40, hd: 1 } },
+    };
+
+    const bytes = await univerToXlsxBytes(wb);
+    const restored = await xlsxBytesToUniver(bytes, 'wb-s2-re', 's2.xlsx');
+    const s0 = restored.sheets[restored.sheetOrder[0]!]!;
+    expect(s0.showGridlines).toBe(0);
+    expect(s0.columnData?.[2]?.hd).toBe(1);
+    expect(s0.rowData?.[3]?.hd).toBe(1);
+    expect(s0.cellData[0]?.[1]).toMatchObject({ f: '=1/0', v: '#DIV/0!' });
+    expect(s0.cellData[0]?.[2]?.v).toBe('#N/A');
+
+    const boxKey = s0.cellData[0]?.[0]?.s as string;
+    const boxStyle = restored.styles[boxKey];
+    expect(boxStyle?.bd?.t).toEqual({ s: 8, cl: { rgb: '#1F4E79' } });
+    expect(boxStyle?.bd?.b).toEqual({ s: 7, cl: { rgb: '#C00000' } });
+    expect(boxStyle?.bd?.l).toEqual({ s: 1, cl: { rgb: '#888888' } });
+    expect(boxStyle?.bd?.r).toEqual({ s: 4, cl: { rgb: '#333333' } });
+    expect(boxStyle?.tr).toEqual({ a: 45, v: 0 });
+  });
 });

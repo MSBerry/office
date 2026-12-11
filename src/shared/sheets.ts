@@ -27,6 +27,11 @@ export interface UniverBorderData {
   r?: UniverBorderSide | null;
 }
 
+export interface UniverTextRotation {
+  a: number;
+  v?: number;
+}
+
 export interface UniverStyleData {
   ff?: string | null;
   fs?: number;
@@ -40,6 +45,7 @@ export interface UniverStyleData {
   ht?: number;
   vt?: number;
   tb?: number;
+  tr?: UniverTextRotation | null;
   n?: { pattern: string } | null;
 }
 
@@ -70,6 +76,7 @@ export interface UniverSheetData {
   name: string;
   hidden?: number;
   tabColor?: string;
+  showGridlines?: number; // 0=隐藏网格线, 1=显示网格线
   rowCount: number;
   columnCount: number;
   defaultColumnWidth?: number;
@@ -104,6 +111,7 @@ export function createBlankWorkbookData(id: string, name: string): UniverWorkboo
       [sheetId]: {
         id: sheetId,
         name: 'Sheet1',
+        showGridlines: 1,
         rowCount: 200,
         columnCount: 26,
         defaultColumnWidth: 88,
@@ -112,4 +120,38 @@ export function createBlankWorkbookData(id: string, name: string): UniverWorkboo
       },
     },
   };
+}
+
+/**
+ * 检查将当前工作簿保存为 CSV/TSV 是否会丢失信息（设计 §5：多工作表、公式、合并单元格或自定义样式）。
+ */
+export function inspectCsvLossyContent(workbook: UniverWorkbookData): { lossy: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (workbook.sheetOrder.length > 1) {
+    reasons.push(`共 ${workbook.sheetOrder.length} 个工作表（CSV 仅保存第一个工作表）`);
+  }
+  let hasFormula = false;
+  let hasMerge = false;
+  let hasStyle = false;
+
+  for (const sid of workbook.sheetOrder) {
+    const sheet = workbook.sheets[sid];
+    if (!sheet) continue;
+    if ((sheet.mergeData?.length ?? 0) > 0) hasMerge = true;
+    for (const rowObj of Object.values(sheet.cellData ?? {})) {
+      for (const cell of Object.values(rowObj ?? {})) {
+        if (!cell) continue;
+        if (cell.f && cell.f.trim() !== '') hasFormula = true;
+        if (cell.s !== undefined && cell.s !== null) hasStyle = true;
+        if (hasFormula && hasStyle) break;
+      }
+      if (hasFormula && hasStyle) break;
+    }
+  }
+
+  if (hasFormula) reasons.push('公式（CSV 仅保留当前值）');
+  if (hasMerge) reasons.push('合并单元格');
+  if (hasStyle) reasons.push('字体、颜色、边框等单元格样式');
+
+  return { lossy: reasons.length > 0, reasons };
 }

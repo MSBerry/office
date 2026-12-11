@@ -15,6 +15,12 @@ export type SaveChoiceDialogState =
       features: string[];
       resolve: (choice: 'overwrite' | 'save-as' | 'cancel') => void;
     }
+  | {
+      kind: 'csv-loss';
+      tabName: string;
+      reasons: string[];
+      resolve: (choice: 'save-xlsx' | 'save-csv' | 'cancel') => void;
+    }
   | { kind: 'conflict'; tabName: string; resolve: (choice: 'overwrite' | 'save-as' | 'cancel') => void }
   | { kind: 'locked'; tabName: string; resolve: (choice: 'save-as' | 'cancel') => void }
   | { kind: 'close-tab'; tabName: string; resolve: (choice: 'save' | 'discard' | 'cancel') => void };
@@ -100,6 +106,47 @@ export function SaveChoiceDialog({
               className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
             >
               仍覆盖原文件
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (dialog.kind === 'csv-loss') {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div
+          data-testid="dialog-csv-loss"
+          className="w-full max-w-md space-y-4 rounded-xl bg-white p-5 text-sm text-zinc-800 shadow-xl"
+        >
+          <h3 className="text-base font-semibold text-amber-800">CSV 格式仅保存纯文本数据</h3>
+          <p className="text-xs leading-relaxed text-zinc-600">
+            「{dialog.tabName}」当前包含 CSV 无法保存的内容：
+            <span className="font-semibold text-amber-900">{dialog.reasons.join('、')}</span>。
+            直接保存为 CSV 会丢失上述内容；如需完整保留，建议另存为 Excel 工作簿（.xlsx）。
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => dialog.resolve('cancel')}
+              className="rounded border border-zinc-300 px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => dialog.resolve('save-csv')}
+              className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+            >
+              仅保存 CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => dialog.resolve('save-xlsx')}
+              className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+            >
+              另存为 .xlsx（推荐）
             </button>
           </div>
         </div>

@@ -10,7 +10,9 @@ import type {
   PrintResult,
   RecentItem,
   RecoverySaveRequest,
+  RecoverySaveSheetRequest,
   RecoverySnapshot,
+  RestoredSheetSnapshot,
   SaveAsRequest,
   SaveAsResult,
   SaveFileRequest,
@@ -108,10 +110,14 @@ const api: KaijuanApi = {
   },
   recovery: {
     save: (request: RecoverySaveRequest) => ipcRenderer.invoke(CH.recoverySave, request) as Promise<RecoverySnapshot>,
+    saveSheet: (request: RecoverySaveSheetRequest) =>
+      ipcRenderer.invoke(CH.recoverySaveSheet, request) as Promise<RecoverySnapshot>,
     remove: (docId: string) => ipcRenderer.invoke(CH.recoveryRemove, docId) as Promise<void>,
     list: () => ipcRenderer.invoke(CH.recoveryList) as Promise<RecoverySnapshot[]>,
     authorize: (backupPath: string, originalPath: string) =>
       ipcRenderer.invoke(CH.recoveryAuthorize, backupPath, originalPath) as Promise<AuthorizedFile>,
+    restoreSheet: (backupPath: string, originalPath: string) =>
+      ipcRenderer.invoke(CH.recoveryRestoreSheet, backupPath, originalPath) as Promise<RestoredSheetSnapshot>,
   },
   onOpenFile: (cb) => subscribe<string>(CH.openFile, cb),
 };
