@@ -49,12 +49,41 @@ export interface UniverStyleData {
   n?: { pattern: string } | null;
 }
 
+export interface UniverHyperlinkCustomRange {
+  rangeId: string;
+  rangeType: number; // 0 = CustomRangeType.HYPERLINK
+  startIndex: number;
+  endIndex: number;
+  properties?: {
+    url?: string;
+    tooltip?: string;
+    refId?: string;
+  };
+}
+
+export interface UniverDocumentData {
+  id: string;
+  body?: {
+    dataStream: string;
+    customRanges?: UniverHyperlinkCustomRange[];
+    paragraphs?: Array<{ startIndex: number }>;
+    sectionBreaks?: Array<{ startIndex: number }>;
+  };
+  documentStyle?: Record<string, unknown>;
+}
+
 /** Univer CellValueType: 1=STRING, 2=NUMBER, 3=BOOLEAN, 4=FORCE_STRING */
 export interface UniverCellData {
   v?: string | number | boolean | null;
   t?: number;
   f?: string | null;
   s?: string | UniverStyleData | null;
+  p?: UniverDocumentData | null;
+}
+
+export interface UniverResourceEntry {
+  name: string;
+  data: string;
 }
 
 export interface UniverMergeRange {
@@ -96,6 +125,7 @@ export interface UniverWorkbookData {
   styles: Record<string, UniverStyleData>;
   sheetOrder: string[];
   sheets: Record<string, UniverSheetData>;
+  resources?: UniverResourceEntry[];
 }
 
 export function createBlankWorkbookData(id: string, name: string): UniverWorkbookData {

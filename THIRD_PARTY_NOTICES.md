@@ -1,7 +1,7 @@
 # 第三方许可声明
 
 开卷办公（kaijuan-office）本身以 Apache-2.0 发布。下面是随安装包分发的第三方组件及其许可证。
-本文件由 `npm run notices` 生成于 2026-12-10，请勿手工编辑。
+本文件由 `npm run notices` 生成于 2026-12-11，请勿手工编辑。
 手工维护的部分见 `tools/licenses/supplement.md`。
 
 ## @cantoo/fontkit@2.0.12

@@ -3,6 +3,11 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   csvBytesToUniver,
+  extractHyperlinkFromCell,
+  RES_CONDITIONAL_FORMATTING,
+  RES_DATA_VALIDATION,
+  RES_FILTER,
+  RES_NOTE,
   scanXlsxBytes,
   univerToCsvBytes,
   univerToXlsxBytes,
@@ -75,5 +80,31 @@ describe.skipIf(!hasSamples)('S1 真实 WPS 与 openpyxl 表格样本集成测�
     expect(reS0.freeze).toEqual({ xSplit: 1, ySplit: 2, startRow: 2, startColumn: 1 });
     const reTotalStyle = re.styles[reS0.cellData[6]?.[3]?.s as string];
     expect(reTotalStyle?.bd?.b?.s).toBe(7);
+  });
+
+  it('S3 advanced-features.xlsx 真实样本完整往返保留筛选、数据验证、3 种条件格式、批注与超链接', async () => {
+    const raw = new Uint8Array(readFileSync(join(SHEETS_SAMPLES, 'generated', 'advanced-features.xlsx')));
+    const univer = await xlsxBytesToUniver(raw, 'adv-1', 'advanced-features.xlsx');
+    const bytes = await univerToXlsxBytes(univer);
+    const re = await xlsxBytesToUniver(bytes, 'adv-2', 'advanced-features.xlsx');
+
+    const parseRes = (name: string) => {
+      const hit = re.resources?.find((r) => r.name === name);
+      return hit ? JSON.parse(hit.data) : undefined;
+    };
+
+    expect(parseRes(RES_FILTER)?.sheet_0?.ref).toEqual({
+      startRow: 0,
+      endRow: 25,
+      startColumn: 0,
+      endColumn: 4,
+    });
+    expect(parseRes(RES_DATA_VALIDATION)?.sheet_0).toHaveLength(2);
+    expect(parseRes(RES_DATA_VALIDATION)?.sheet_0?.[0]?.formula1).toContain('研发部');
+    expect(parseRes(RES_CONDITIONAL_FORMATTING)?.sheet_0).toHaveLength(3);
+    expect(parseRes(RES_NOTE)?.sheet_0?.['1']?.['0']?.note).toBe('重点关注员工表现');
+    expect(extractHyperlinkFromCell(re.sheets.sheet_0!.cellData[1]![3]!)?.url).toBe(
+      'https://github.com/MSBerry/office',
+    );
   });
 });
