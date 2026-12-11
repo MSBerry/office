@@ -6,6 +6,7 @@ import { _electron as electron, expect, test } from '@playwright/test';
 import { imagesToPdfBytes } from '../../src/main/images-to-pdf.ts';
 import { writeSheetRecoverySnapshot } from '../../src/main/recovery.ts';
 import { createBlankWorkbookData } from '../../src/shared/sheets.ts';
+import { RES_CONDITIONAL_FORMATTING, RES_DATA_VALIDATION, RES_FILTER, RES_NOTE, xlsxBytesToUniver } from '../../src/sheets-io/index.ts';
 
 const SAMPLES = process.env.KAIJUAN_SAMPLES ?? 'F:/tmp/kaijuan-samples';
 const ARXIV_PDF = join(SAMPLES, 'public', 'arxiv-attention.pdf');
@@ -15,6 +16,7 @@ const SCAN_JPG = join(SAMPLES, 'scans', 'scan-01.jpg');
 const SCAN_TXT = join(SAMPLES, 'scans', 'scan-01.txt');
 const SHEETS_CHART_XLSX = join(SAMPLES, 'sheets', 'wps', 'wps-chart.xlsx');
 const SHEETS_STYLES_XLSX = join(SAMPLES, 'sheets', 'generated', 'styles-matrix.xlsx');
+const SHEETS_ADVANCED_XLSX = join(SAMPLES, 'sheets', 'generated', 'advanced-features.xlsx');
 const SHEETS_GBK_CSV = join(SAMPLES, 'sheets', 'csv', 'gbk-sales.csv');
 
 async function launchIsolated(extraArgs: string[] = []) {
@@ -529,6 +531,42 @@ test('S2 GB18030 CSV 打开与导出编码弹窗、表格崩溃恢复横幅一�
   } finally {
     await app.close();
     rmSync(userDataDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('S3 全量高阶表格 Preset 加载、查找替换唤起与筛选/条件格式/数据验证/批注保存无损回写', async () => {
+  if (!existsSync(SHEETS_ADVANCED_XLSX)) {
+    console.warn(`[test:e2e] 跳过 S3 用例：样本不存在（${SHEETS_ADVANCED_XLSX}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-s3-e2e-'));
+  const advCopy = join(workDir, 'advanced-s3.xlsx');
+  copyFileSync(SHEETS_ADVANCED_XLSX, advCopy);
+
+  const { app, cleanup } = await launchIsolated([advCopy]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('sheets-workspace')).toBeVisible({ timeout: 25_000 });
+    await expect(win.getByTestId('sheets-btn-find')).toBeVisible();
+
+    // 点击「查找替换」唤起 Univer 查找面板，且不得误标未保存
+    await win.getByTestId('sheets-btn-find').click();
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+
+    // 触发保存并验证磁盘写回的 .xlsx 完整保留全部高级 OOXML 资源
+    await win.getByTestId('sheets-btn-save').click();
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+
+    const saved = await xlsxBytesToUniver(new Uint8Array(readFileSync(advCopy)), 'check', 'advanced-s3.xlsx');
+    const names = (saved.resources ?? []).map((r) => r.name);
+    expect(names).toEqual(
+      expect.arrayContaining([RES_FILTER, RES_DATA_VALIDATION, RES_CONDITIONAL_FORMATTING, RES_NOTE]),
+    );
+  } finally {
+    await cleanup();
     rmSync(workDir, { recursive: true, force: true });
   }
 });

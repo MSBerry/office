@@ -9,7 +9,31 @@ import { IUniverInstanceService, type IWorkbookData } from '@univerjs/core';
 import { createUniver, LocaleType, mergeLocales } from '@univerjs/presets';
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
 import UniverPresetSheetsCoreZhCN from '@univerjs/preset-sheets-core/locales/zh-CN';
+import { UniverSheetsFilterPreset } from '@univerjs/preset-sheets-filter';
+import UniverPresetSheetsFilterZhCN from '@univerjs/preset-sheets-filter/locales/zh-CN';
+import { UniverSheetsSortPreset } from '@univerjs/preset-sheets-sort';
+import UniverPresetSheetsSortZhCN from '@univerjs/preset-sheets-sort/locales/zh-CN';
+import { UniverSheetsFindReplacePreset } from '@univerjs/preset-sheets-find-replace';
+import UniverPresetSheetsFindReplaceZhCN from '@univerjs/preset-sheets-find-replace/locales/zh-CN';
+import { UniverSheetsConditionalFormattingPreset } from '@univerjs/preset-sheets-conditional-formatting';
+import UniverPresetSheetsConditionalFormattingZhCN from '@univerjs/preset-sheets-conditional-formatting/locales/zh-CN';
+import { UniverSheetsDataValidationPreset } from '@univerjs/preset-sheets-data-validation';
+import UniverPresetSheetsDataValidationZhCN from '@univerjs/preset-sheets-data-validation/locales/zh-CN';
+import { UniverSheetsHyperLinkPreset } from '@univerjs/preset-sheets-hyper-link';
+import UniverPresetSheetsHyperLinkZhCN from '@univerjs/preset-sheets-hyper-link/locales/zh-CN';
+import { UniverSheetsNotePreset } from '@univerjs/preset-sheets-note';
+import UniverPresetSheetsNoteZhCN from '@univerjs/preset-sheets-note/locales/zh-CN';
+import { UniverSheetsDrawingPreset } from '@univerjs/preset-sheets-drawing';
+import UniverPresetSheetsDrawingZhCN from '@univerjs/preset-sheets-drawing/locales/zh-CN';
 import '@univerjs/preset-sheets-core/lib/index.css';
+import '@univerjs/preset-sheets-filter/lib/index.css';
+import '@univerjs/preset-sheets-sort/lib/index.css';
+import '@univerjs/preset-sheets-find-replace/lib/index.css';
+import '@univerjs/preset-sheets-conditional-formatting/lib/index.css';
+import '@univerjs/preset-sheets-data-validation/lib/index.css';
+import '@univerjs/preset-sheets-hyper-link/lib/index.css';
+import '@univerjs/preset-sheets-note/lib/index.css';
+import '@univerjs/preset-sheets-drawing/lib/index.css';
 import type { UniverWorkbookData } from '@shared/sheets.ts';
 import type { TabItem } from '@renderer/shell/tabs.ts';
 
@@ -52,7 +76,13 @@ const NON_EDIT_COMMAND_FRAGMENTS = [
   'context-menu',
   'sidebar',
   'dialog',
+  'panel',
+  'popup',
   'focus',
+  'hover',
+  'open-find',
+  'close-find',
+  'toggle-note-popup',
 ];
 
 function isUserEditCommand(id: string, type: number | undefined): boolean {
@@ -60,7 +90,13 @@ function isUserEditCommand(id: string, type: number | undefined): boolean {
   // Univer CommandType.COMMAND === 0
   if (type !== 0) return false;
   const lower = id.toLowerCase();
-  if (!lower.startsWith('sheet.command.')) return false;
+  const isSheetDomain =
+    lower.startsWith('sheet.command.') ||
+    lower.startsWith('sheets.command.') ||
+    lower.startsWith('sheet-note.command.') ||
+    lower.startsWith('sheet-filter.command.') ||
+    lower.startsWith('sheets-sort.command.');
+  if (!isSheetDomain) return false;
   return !NON_EDIT_COMMAND_FRAGMENTS.some((frag) => lower.includes(frag));
 }
 
@@ -112,7 +148,17 @@ export const SheetsHost = forwardRef<SheetsHostHandle, SheetsHostProps>(function
     const rt = createUniver({
       locale: LocaleType.ZH_CN,
       locales: {
-        [LocaleType.ZH_CN]: mergeLocales(UniverPresetSheetsCoreZhCN),
+        [LocaleType.ZH_CN]: mergeLocales(
+          UniverPresetSheetsCoreZhCN,
+          UniverPresetSheetsFilterZhCN,
+          UniverPresetSheetsSortZhCN,
+          UniverPresetSheetsFindReplaceZhCN,
+          UniverPresetSheetsConditionalFormattingZhCN,
+          UniverPresetSheetsDataValidationZhCN,
+          UniverPresetSheetsHyperLinkZhCN,
+          UniverPresetSheetsNoteZhCN,
+          UniverPresetSheetsDrawingZhCN,
+        ),
       },
       presets: [
         UniverSheetsCorePreset({
@@ -126,6 +172,14 @@ export const SheetsHost = forwardRef<SheetsHostHandle, SheetsHostProps>(function
             zoomSlider: true,
           },
         }),
+        UniverSheetsFilterPreset(),
+        UniverSheetsSortPreset(),
+        UniverSheetsFindReplacePreset(),
+        UniverSheetsConditionalFormattingPreset(),
+        UniverSheetsDataValidationPreset(),
+        UniverSheetsHyperLinkPreset(),
+        UniverSheetsNotePreset(),
+        UniverSheetsDrawingPreset(),
       ],
     });
     runtimeRef.current = rt;
@@ -305,6 +359,16 @@ export const SheetsHost = forwardRef<SheetsHostHandle, SheetsHostProps>(function
           className="rounded px-2 py-1 text-zinc-700 hover:bg-zinc-200/70"
         >
           重做
+        </button>
+        <span className="mx-1 h-4 w-px bg-zinc-300" aria-hidden="true" />
+        <button
+          type="button"
+          data-testid="sheets-btn-find"
+          onClick={() => void runtimeRef.current?.univerAPI.executeCommand('ui.operation.open-find-dialog')}
+          title="查找与替换 (Ctrl+F)"
+          className="rounded px-2 py-1 text-zinc-700 hover:bg-zinc-200/70"
+        >
+          查找替换
         </button>
         <span className="ml-auto rounded bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-700">
           {formatLabel}

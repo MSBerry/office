@@ -55,6 +55,14 @@ import {
   xlsxTextRotationToUniver,
 } from './style-map.ts';
 import {
+  applyResourcesToWorksheet,
+  collectWorksheetResources,
+  createResourceBuckets,
+  extractHyperlinkFromCell,
+  finalizeResourceEntries,
+  writeCellHyperlinkToWorksheet,
+} from './resources-map.ts';
+import {
   createBlankWorkbookData,
   type UniverCellData,
   type UniverMergeRange,
@@ -137,6 +145,7 @@ export async function xlsxBytesToUniver(
   const sheets: Record<string, UniverSheetData> = {};
   const styles: Record<string, UniverStyleData> = {};
   const styleIdCache = new Map<number, string | null>();
+  const resourceBuckets = createResourceBuckets();
   let fallbackDateStyleKey: string | undefined;
 
   const ensureFallbackDateStyle = (): string => {
@@ -351,6 +360,9 @@ export async function xlsxBytesToUniver(
     const primaryView = ws.views[0];
     const showGridlines = primaryView?.showGridLines === false ? 0 : 1;
 
+    // 收集该工作表的筛选、数据验证、条件格式、批注与超链接（S3）
+    collectWorksheetResources(wb, ws, sid, cellData, themePalette, resourceBuckets);
+
     sheets[sid] = {
       id: sid,
       name: ws.title,
@@ -377,6 +389,8 @@ export async function xlsxBytesToUniver(
     return createBlankWorkbookData(id, name);
   }
 
+  const resources = finalizeResourceEntries(resourceBuckets);
+
   return {
     id,
     name,
@@ -385,6 +399,7 @@ export async function xlsxBytesToUniver(
     styles,
     sheetOrder,
     sheets,
+    ...(resources.length > 0 ? { resources } : {}),
   };
 }
 
@@ -450,6 +465,16 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
           else if (isExcelErrorText(cell.v)) val = makeErrorValue(cell.v);
           else val = String(cell.v);
           createdCell = setCell(ws, r, c, val);
+        } else if (cell.p?.body?.dataStream) {
+          const link = extractHyperlinkFromCell(cell);
+          const plainText = link?.display ?? cell.p.body.dataStream.replace(/\r?\n$/, '');
+          if (plainText !== '') {
+            createdCell = setCell(ws, r, c, plainText);
+          }
+        }
+
+        if (cell.p?.body?.customRanges?.length) {
+          writeCellHyperlinkToWorksheet(ws, r - 1, c - 1, cell);
         }
 
         const resolvedStyle: UniverStyleData | undefined =
@@ -543,6 +568,9 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
       if (dim?.h !== undefined) setRowHeight(ws, row, Number((dim.h / 1.333).toFixed(2)));
       if (dim?.hd === 1) hideRow(ws, row);
     }
+
+    // 回写筛选、数据验证、条件格式与批注（S3）
+    applyResourcesToWorksheet(wb, ws, sid, data.resources);
   }
 
   return workbookToBytes(wb);
