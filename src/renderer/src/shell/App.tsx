@@ -4,11 +4,17 @@ import { useHistory } from '@embedpdf/react/history';
 import { Viewer, useCapability, useDocuments } from '@embedpdf/react/runtime';
 import { useStage } from '@embedpdf/react/stage';
 import type { RecoverySnapshot, SaveDialogFilter } from '@shared/ipc.ts';
-import { createBlankWorkbookData, type SheetSourceFormat, type UniverWorkbookData } from '@shared/sheets.ts';
+import {
+  createBlankWorkbookData,
+  inspectCsvLossyContent,
+  type SheetSourceFormat,
+  type UniverWorkbookData,
+} from '@shared/sheets.ts';
 import { createPdfEngine } from '@renderer/modules/pdf/engine.ts';
 import { pdfModule } from '@renderer/modules/pdf/PdfModule.tsx';
 import { createPdfPlugins } from '@renderer/modules/pdf/plugins.ts';
 import { SignatureFlattenToken } from '@renderer/modules/pdf/signature-flatten-plugin.ts';
+import { ExportCsvDialog } from '@renderer/modules/sheets/ExportCsvDialog.tsx';
 import type { SheetsHostHandle } from '@renderer/modules/sheets/SheetsHost.tsx';
 import { AboutDialog } from './AboutDialog.tsx';
 import { CompressDialog } from './CompressDialog.tsx';
@@ -99,6 +105,11 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const [saveDialog, setSaveDialog] = useState<SaveChoiceDialogState | null>(null);
   const [quitState, setQuitState] = useState<QuitChecklistState | null>(null);
   const [sheetsMounted, setSheetsMounted] = useState(false);
+  const [exportCsvState, setExportCsvState] = useState<{
+    sourceName: string;
+    sourcePath: string;
+    workbook: UniverWorkbookData;
+  } | null>(null);
 
   const sheetsHostRef = useRef<SheetsHostHandle>(null);
   const sheetsReadyRef = useRef(false);
@@ -160,6 +171,22 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           kind: 'sheets-unsupported',
           tabName,
           features,
+          resolve: (choice) => {
+            setSaveDialog(null);
+            resolve(choice);
+          },
+        });
+      }),
+    [],
+  );
+
+  const askCsvLossChoice = useCallback(
+    (tabName: string, reasons: string[]): Promise<'save-xlsx' | 'save-csv' | 'cancel'> =>
+      new Promise((resolve) => {
+        setSaveDialog({
+          kind: 'csv-loss',
+          tabName,
+          reasons,
           resolve: (choice) => {
             setSaveDialog(null);
             resolve(choice);
@@ -333,6 +360,36 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const restoreRecoverySnapshot = useCallback(
     async (snap: RecoverySnapshot): Promise<void> => {
       try {
+        if (snap.kind === 'sheets') {
+          const restored = await window.kaijuan.recovery.restoreSheet(snap.backupPath, snap.originalPath);
+          const unitId = `sheet-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const { existed, tab } = addOrActivateTab({
+            id: unitId,
+            kind: 'sheets',
+            path: snap.originalPath,
+            name: snap.name,
+            url: '',
+            token: '',
+            sizeBytes: restored.sizeBytes,
+            mtimeMs: restored.mtimeMs,
+            untitled: snap.untitled ?? snap.originalPath === '',
+            sourceFormat: snap.sourceFormat ?? 'xlsx',
+            csvEncoding: snap.csvEncoding,
+            dirty: true,
+            editDepth: 1,
+            savedDepth: -1,
+            recoveryDocId: snap.docId,
+          });
+          if (existed) {
+            sheetsHostRef.current?.activateWorkbook(tab.id);
+          } else {
+            loadWorkbookIntoHost(tab.id, restored.workbook);
+          }
+          removeRecoveryItem(snap.docId);
+          setToastSuccess(`已恢复表格「${snap.name}」，请确认内容后按 Ctrl+S 保存。`);
+          return;
+        }
+
         const auth = await window.kaijuan.recovery.authorize(snap.backupPath, snap.originalPath);
         const { existed, tab } = addOrActivateTab({
           id: auth.token,
@@ -363,7 +420,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         setToastError(`恢复副本失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [addOrActivateTab, documents, removeRecoveryItem, setToastError, setToastSuccess],
+    [addOrActivateTab, documents, loadWorkbookIntoHost, removeRecoveryItem, setToastError, setToastSuccess],
   );
 
   const discardRecoverySnapshot = useCallback(
@@ -407,9 +464,10 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       if (tab === undefined) return false;
       setToastError(null);
 
-      // ─── 表格保存路径（任务进程序列化 + 原子覆盖/冲突/占用/防误覆盖保护） ───
+      // ─── 表格保存路径（任务进程序列化 + 原子覆盖/冲突/占用/防误覆盖/CSV 丢样式保护） ───
       if (tab.kind === 'sheets') {
         let useSaveAs = Boolean(options.saveAs) || Boolean(tab.untitled) || tab.path === '';
+        let format: SheetSourceFormat = tab.sourceFormat ?? 'xlsx';
         const unsupported = tab.unsupportedFeatures ?? [];
         if (!useSaveAs && unsupported.length > 0) {
           const choice = await askSheetsUnsupportedChoice(tab.name, unsupported);
@@ -423,7 +481,19 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           return false;
         }
 
-        const format: SheetSourceFormat = tab.sourceFormat ?? 'xlsx';
+        // CSV / TSV 存在多工作表、公式、合并或样式时提醒另存为 .xlsx（设计 §5）
+        if ((format === 'csv' || format === 'tsv') && !options.saveAs) {
+          const loss = inspectCsvLossyContent(snapshot);
+          if (loss.lossy) {
+            const choice = await askCsvLossChoice(tab.name, loss.reasons);
+            if (choice === 'cancel') return false;
+            if (choice === 'save-xlsx') {
+              format = 'xlsx';
+              useSaveAs = true;
+            }
+          }
+        }
+
         const ser = await window.kaijuan.jobs.run({
           kind: 'sheets-serialize',
           jobId: `ser-${tab.id}-${Date.now()}`,
@@ -437,10 +507,22 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         }
         const bytes = ser.bytes;
 
+        const cleanupSheetRecovery = async (): Promise<void> => {
+          await window.kaijuan.recovery.remove(tab.id).catch(() => {});
+          if (tab.recoveryDocId !== undefined && tab.recoveryDocId !== tab.id) {
+            await window.kaijuan.recovery.remove(tab.recoveryDocId).catch(() => {});
+          }
+        };
+
         const doSheetSaveAs = async (): Promise<boolean> => {
+          const rawDefault = tab.untitled || tab.path === '' ? tab.name : tab.path;
+          const defaultPath =
+            format === 'xlsx' && /\.(csv|tsv)$/i.test(rawDefault)
+              ? rawDefault.replace(/\.(csv|tsv)$/i, '.xlsx')
+              : rawDefault;
           const res = await window.kaijuan.files.saveAs({
             bytes,
-            defaultPath: tab.untitled || tab.path === '' ? tab.name : tab.path,
+            defaultPath,
             title: '保存表格',
             filters: saveFiltersForSheet(format),
           });
@@ -455,6 +537,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
             clearUnsupported: true,
             sourceFormat: sheetFormatFromPath(res.path, format),
           });
+          await cleanupSheetRecovery();
           setRecent(await window.kaijuan.recent.list());
           setToastSuccess(`已保存到 ${res.name}`);
           return true;
@@ -503,6 +586,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           clearUnsupported: true,
           sourceFormat: sheetFormatFromPath(res.path, format),
         });
+        await cleanupSheetRecovery();
         setRecent(await window.kaijuan.recent.list());
         setToastSuccess(`已保存「${res.name}」`);
         return true;
@@ -613,6 +697,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     },
     [
       askConflictChoice,
+      askCsvLossChoice,
       askLockedChoice,
       askSheetsUnsupportedChoice,
       askSignatureChoice,
@@ -643,6 +728,10 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       if (removed === undefined) return;
       if (removed.kind === 'sheets') {
         sheetsHostRef.current?.disposeWorkbook(removed.id);
+        void window.kaijuan.recovery.remove(removed.id).catch(() => {});
+        if (removed.recoveryDocId !== undefined && removed.recoveryDocId !== removed.id) {
+          void window.kaijuan.recovery.remove(removed.recoveryDocId).catch(() => {});
+        }
       } else {
         void documents.close(removed.id).catch(() => {});
         window.kaijuan.files.revoke(removed.token);
@@ -733,27 +822,47 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     });
   }, [saveTab]);
 
-  // 崩溃恢复定时备份（设计 §6：每 3 分钟把所有未保存 PDF 文档写入 userData/recovery/；表格恢复在 S2 补齐）
+  // 崩溃恢复定时备份（设计 §6 & 第二期 §5：每 3 分钟把所有未保存的 PDF 与表格写入 userData/recovery/）
   useEffect(() => {
     const timer = setInterval(() => {
-      const dirtyTabs = useShellStore.getState().tabs.filter((t) => t.dirty && t.kind === 'pdf');
+      const dirtyTabs = useShellStore.getState().tabs.filter((t) => t.dirty);
       if (dirtyTabs.length === 0) return;
       void (async () => {
         for (const tab of dirtyTabs) {
           try {
-            const bytes = await documents.download(tab.id, {
-              mode: tab.structuralDirty ? 'rewrite' : 'incremental',
-            });
-            await window.kaijuan.recovery.save({
-              meta: {
-                docId: tab.id,
-                originalPath: tab.path,
-                name: tab.name,
-                savedAt: Date.now(),
-                structuralEdit: Boolean(tab.structuralDirty),
-              },
-              bytes,
-            });
+            if (tab.kind === 'sheets') {
+              const snapshot = sheetsHostRef.current?.snapshotWorkbook(tab.id);
+              if (snapshot === undefined) continue;
+              await window.kaijuan.recovery.saveSheet({
+                meta: {
+                  docId: tab.id,
+                  kind: 'sheets',
+                  originalPath: tab.path,
+                  name: tab.name,
+                  savedAt: Date.now(),
+                  structuralEdit: false,
+                  untitled: tab.untitled,
+                  sourceFormat: tab.sourceFormat,
+                  csvEncoding: tab.csvEncoding,
+                },
+                workbook: snapshot,
+              });
+            } else {
+              const bytes = await documents.download(tab.id, {
+                mode: tab.structuralDirty ? 'rewrite' : 'incremental',
+              });
+              await window.kaijuan.recovery.save({
+                meta: {
+                  docId: tab.id,
+                  kind: 'pdf',
+                  originalPath: tab.path,
+                  name: tab.name,
+                  savedAt: Date.now(),
+                  structuralEdit: Boolean(tab.structuralDirty),
+                },
+                bytes,
+              });
+            }
           } catch {
             // 后台自动备份失败不打断用户
           }
@@ -981,6 +1090,19 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
               onSaveAs={() => {
                 if (activeTab !== undefined) void saveTab(activeTab.id, { saveAs: true });
               }}
+              onExportCsv={() => {
+                if (activeTab === undefined) return;
+                const snapshot = sheetsHostRef.current?.snapshotWorkbook(activeTab.id);
+                if (snapshot === undefined) {
+                  setToastError('无法读取当前表格内容，请稍后重试。');
+                  return;
+                }
+                setExportCsvState({
+                  sourceName: activeTab.name,
+                  sourcePath: activeTab.path,
+                  workbook: snapshot,
+                });
+              }}
             />
           </Suspense>
         )}
@@ -1019,6 +1141,15 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       <CompressDialog onOpenPath={(p) => void openPath(p)} />
       <SaveChoiceDialog dialog={saveDialog} />
       <QuitChecklistDialog state={quitState} />
+      <ExportCsvDialog
+        open={exportCsvState !== null}
+        sourceName={exportCsvState?.sourceName ?? ''}
+        sourcePath={exportCsvState?.sourcePath ?? ''}
+        workbook={exportCsvState?.workbook ?? null}
+        onClose={() => setExportCsvState(null)}
+        onExported={(_savedPath, savedName) => setToastSuccess(`已导出「${savedName}」`)}
+        onError={(msg) => setToastError(msg)}
+      />
     </div>
   );
 }

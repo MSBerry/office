@@ -10,7 +10,9 @@ import type {
   PrintResult,
   RecentItem,
   RecoverySaveRequest,
+  RecoverySaveSheetRequest,
   RecoverySnapshot,
+  RestoredSheetSnapshot,
   SaveAsRequest,
   SaveAsResult,
   SaveFileRequest,
@@ -29,7 +31,13 @@ import { pdfHasSignature } from './pdf-signature.ts';
 import { printRenderedImages } from './print.ts';
 import { FILE_SCHEME } from './protocol.ts';
 import { addRecent, removeRecent } from './recent.ts';
-import { listRecoverySnapshots, removeRecoverySnapshot, writeRecoverySnapshot } from './recovery.ts';
+import {
+  listRecoverySnapshots,
+  readSheetRecoveryWorkbook,
+  removeRecoverySnapshot,
+  writeRecoverySnapshot,
+  writeSheetRecoverySnapshot,
+} from './recovery.ts';
 import { deleteSignature, listSignatures, saveSignature } from './signatures.ts';
 import * as store from './store.ts';
 import { checkForUpdates, quitAndInstall, updaterUsable } from './updater.ts';
@@ -381,6 +389,11 @@ export function registerIpc(deps: IpcDeps): void {
     return writeRecoverySnapshot(recoveryDir(), req.meta, bytes);
   });
 
+  ipcMain.handle(CH.recoverySaveSheet, (_e, raw: unknown): RecoverySnapshot => {
+    const req = raw as RecoverySaveSheetRequest;
+    return writeSheetRecoverySnapshot(recoveryDir(), req.meta, req.workbook);
+  });
+
   ipcMain.handle(CH.recoveryRemove, (_e, docId: unknown): void => {
     if (typeof docId === 'string' && docId !== '') {
       removeRecoverySnapshot(recoveryDir(), docId);
@@ -388,6 +401,23 @@ export function registerIpc(deps: IpcDeps): void {
   });
 
   ipcMain.handle(CH.recoveryList, (): RecoverySnapshot[] => listRecoverySnapshots(recoveryDir()));
+
+  ipcMain.handle(
+    CH.recoveryRestoreSheet,
+    (_e, backupPath: unknown, originalPath: unknown): RestoredSheetSnapshot => {
+      if (typeof backupPath !== 'string' || typeof originalPath !== 'string') {
+        throw new Error('恢复表格副本需要副本路径与原路径');
+      }
+      const realBackup = realpathSync.native(backupPath);
+      const workbook = readSheetRecoveryWorkbook(realBackup);
+      const origStamp = originalPath !== '' ? readFileStamp(originalPath) : undefined;
+      return {
+        workbook,
+        sizeBytes: origStamp?.size ?? statSync(realBackup).size,
+        mtimeMs: origStamp?.mtimeMs,
+      };
+    },
+  );
 
   ipcMain.handle(CH.recoveryAuthorize, (_e, backupPath: unknown, originalPath: unknown): AuthorizedFile => {
     if (typeof backupPath !== 'string' || typeof originalPath !== 'string') {

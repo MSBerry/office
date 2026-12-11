@@ -32,6 +32,7 @@ interface SheetsHostProps {
   onNewSheet(): void;
   onSave(): void;
   onSaveAs(): void;
+  onExportCsv(): void;
 }
 
 type UniverRuntime = ReturnType<typeof createUniver>;
@@ -77,7 +78,7 @@ function focusWorkbookUnit(rt: UniverRuntime, unitId: string): void {
 }
 
 export const SheetsHost = forwardRef<SheetsHostHandle, SheetsHostProps>(function SheetsHost(
-  { visible, activeTab, onReady, onEdited, onHistoryStep, onOpenFile, onNewSheet, onSave, onSaveAs },
+  { visible, activeTab, onReady, onEdited, onHistoryStep, onOpenFile, onNewSheet, onSave, onSaveAs, onExportCsv },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -261,6 +262,15 @@ export const SheetsHost = forwardRef<SheetsHostHandle, SheetsHostProps>(function
           className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 hover:bg-zinc-100"
         >
           另存为
+        </button>
+        <button
+          type="button"
+          data-testid="sheets-btn-export-csv"
+          onClick={onExportCsv}
+          title="导出当前工作表为 CSV / TSV（可选编码）"
+          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 hover:bg-zinc-100"
+        >
+          导出 CSV
         </button>
         <span className="mx-1 h-4 w-px bg-zinc-300" aria-hidden="true" />
         <button

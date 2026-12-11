@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
 import { imagesToPdfBytes } from '../../src/main/images-to-pdf.ts';
+import { writeSheetRecoverySnapshot } from '../../src/main/recovery.ts';
+import { createBlankWorkbookData } from '../../src/shared/sheets.ts';
 
 const SAMPLES = process.env.KAIJUAN_SAMPLES ?? 'F:/tmp/kaijuan-samples';
 const ARXIV_PDF = join(SAMPLES, 'public', 'arxiv-attention.pdf');
@@ -455,6 +457,78 @@ test('S1 外壳双模块：新建空白表格、打开含图表 WPS .xlsx 触发
     expect(readFileSync(stylesCopy).byteLength).toBeGreaterThan(2000);
   } finally {
     await run2.cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('S2 GB18030 CSV 打开与导出编码弹窗、表格崩溃恢复横幅一键恢复并保存清理', async () => {
+  if (!existsSync(SHEETS_GBK_CSV)) {
+    console.warn(`[test:e2e] 跳过 S2 用例：CSV 样本不存在（${SHEETS_GBK_CSV}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-s2-e2e-'));
+  const gbkCopy = join(workDir, 'gbk-s2.csv');
+  const recTargetXlsx = join(workDir, 'recovered-s2.xlsx');
+  copyFileSync(SHEETS_GBK_CSV, gbkCopy);
+
+  // 1. 打开 GB18030 CSV：验证格式标显示 CSV (gb18030)，且「导出 CSV」弹窗可选 UTF-8 BOM / GB18030
+  const runCsv = await launchIsolated([gbkCopy]);
+  try {
+    const win = await runCsv.app.firstWindow();
+    await expect(win.getByTestId('sheets-workspace')).toBeVisible({ timeout: 25_000 });
+    await expect(win.getByTestId('sheets-workspace')).toContainText('CSV (gb18030)');
+    await win.getByTestId('sheets-btn-export-csv').click();
+    await expect(win.getByTestId('dialog-export-csv')).toBeVisible();
+    await expect(win.getByTestId('select-csv-encoding')).toHaveValue('utf-8-bom');
+    await win.getByTestId('dialog-export-csv').getByRole('button', { name: '取消' }).click();
+    await expect(win.getByTestId('dialog-export-csv')).toHaveCount(0);
+  } finally {
+    await runCsv.cleanup();
+  }
+
+  // 2. 预埋一份表格 gzip 崩溃恢复副本 → 启动应弹出恢复横幅 → 点「恢复」载入脏标表格 → 点「保存」原子落盘并清除恢复副本
+  const userDataDir = mkdtempSync(join(tmpdir(), 'kaijuan-s2-rec-ud-'));
+  const recDir = join(userDataDir, 'recovery');
+  const wb = createBlankWorkbookData('sheet-crash-1', 'recovered-s2.xlsx');
+  wb.sheets.sheet_0!.cellData = { 0: { 0: { v: '恢复验证', t: 1 }, 1: { v: 2026, t: 2 } } };
+  const snap = writeSheetRecoverySnapshot(
+    recDir,
+    {
+      docId: 'sheet-crash-1',
+      kind: 'sheets',
+      originalPath: recTargetXlsx,
+      name: 'recovered-s2.xlsx',
+      savedAt: Date.now(),
+      structuralEdit: false,
+      untitled: false,
+      sourceFormat: 'xlsx',
+    },
+    wb,
+  );
+
+  const app = await electron.launch({
+    args: ['out/main/index.cjs', `--user-data-dir=${userDataDir}`],
+    env: { ...process.env, KAIJUAN_E2E: '1' },
+  });
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('recovery-banner')).toBeVisible({ timeout: 15_000 });
+    await expect(win.getByTestId('recovery-banner')).toContainText('recovered-s2.xlsx');
+    await win.getByTestId('recovery-banner').getByRole('button', { name: '恢复' }).click();
+
+    await expect(win.getByTestId('sheets-workspace')).toBeVisible({ timeout: 25_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toBeVisible();
+
+    await win.getByTestId('sheets-btn-save').click();
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+    expect(existsSync(recTargetXlsx)).toBe(true);
+    expect(existsSync(snap.backupPath)).toBe(false);
+  } finally {
+    await app.close();
+    rmSync(userDataDir, { recursive: true, force: true });
     rmSync(workDir, { recursive: true, force: true });
   }
 });

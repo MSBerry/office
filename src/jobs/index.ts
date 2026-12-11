@@ -850,7 +850,7 @@ async function runSheetsOpen(req: SheetsOpenRequest): Promise<JobResult> {
 async function runSheetsSerialize(req: SheetsSerializeRequest): Promise<JobResult> {
   if (req.format === 'csv' || req.format === 'tsv') {
     const delimiter = req.format === 'tsv' ? '\t' : ',';
-    const bytes = univerToCsvBytes(req.workbook, req.csvEncoding ?? 'utf-8-bom', delimiter);
+    const bytes = univerToCsvBytes(req.workbook, req.csvEncoding ?? 'utf-8-bom', delimiter, req.sheetId);
     return { ok: true, kind: 'sheets-serialize', bytes };
   }
   const bytes = await univerToXlsxBytes(req.workbook);

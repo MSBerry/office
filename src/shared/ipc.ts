@@ -1,5 +1,6 @@
 // 主进程与渲染进程之间的全部约定。通道名只在这里出现，别在各处写字面量。
 import type { JobProgress, JobRequest, JobResult } from './jobs.ts';
+import type { CsvEncoding, SheetSourceFormat, UniverWorkbookData } from './sheets.ts';
 import type { PageNumberOptions, WatermarkOptions } from './watermark-layout.ts';
 
 export type { PageNumberOptions, WatermarkOptions };
@@ -52,9 +53,11 @@ export const CH = {
   jobsCancel: 'jobs:cancel',
   jobsProgress: 'jobs:progress',
   recoverySave: 'recovery:save',
+  recoverySaveSheet: 'recovery:saveSheet',
   recoveryRemove: 'recovery:remove',
   recoveryList: 'recovery:list',
   recoveryAuthorize: 'recovery:authorize',
+  recoveryRestoreSheet: 'recovery:restoreSheet',
   openFile: 'open-file',
 } as const;
 
@@ -129,10 +132,14 @@ export type SaveAsResult =
 
 export interface RecoveryMeta {
   docId: string;
+  kind?: 'pdf' | 'sheets';
   originalPath: string;
   name: string;
   savedAt: number;
   structuralEdit: boolean;
+  untitled?: boolean;
+  sourceFormat?: SheetSourceFormat;
+  csvEncoding?: CsvEncoding;
 }
 
 export interface RecoverySnapshot extends RecoveryMeta {
@@ -142,6 +149,17 @@ export interface RecoverySnapshot extends RecoveryMeta {
 export interface RecoverySaveRequest {
   meta: RecoveryMeta;
   bytes: Uint8Array;
+}
+
+export interface RecoverySaveSheetRequest {
+  meta: RecoveryMeta;
+  workbook: UniverWorkbookData;
+}
+
+export interface RestoredSheetSnapshot {
+  workbook: UniverWorkbookData;
+  sizeBytes: number;
+  mtimeMs?: number;
 }
 
 export interface RecentItem {
@@ -234,9 +252,11 @@ export interface KaijuanApi {
   };
   recovery: {
     save(request: RecoverySaveRequest): Promise<RecoverySnapshot>;
+    saveSheet(request: RecoverySaveSheetRequest): Promise<RecoverySnapshot>;
     remove(docId: string): Promise<void>;
     list(): Promise<RecoverySnapshot[]>;
     authorize(backupPath: string, originalPath: string): Promise<AuthorizedFile>;
+    restoreSheet(backupPath: string, originalPath: string): Promise<RestoredSheetSnapshot>;
   };
   onOpenFile(cb: (path: string) => void): () => void;
 }

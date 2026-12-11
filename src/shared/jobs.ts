@@ -100,6 +100,7 @@ export interface SheetsSerializeRequest {
   workbook: UniverWorkbookData;
   format: SheetSourceFormat;
   csvEncoding?: CsvEncoding;
+  sheetId?: string;
 }
 
 export type JobRequest =
