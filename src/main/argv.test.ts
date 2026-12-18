@@ -1,7 +1,7 @@
 // 双击 .pdf 时 Windows 把路径塞在命令行里。开发模式下 argv 里还夹着脚本路径和各种开关，
 // 挑错了就会去打开一个不存在的「文件」。
 import { describe, expect, it } from 'vitest';
-import { openablePathFromArgv, pdfPathFromArgv } from './argv.ts';
+import { openablePathFromArgv, openablePathsFromArgv, pdfPathFromArgv } from './argv.ts';
 
 describe('从命令行挑出要打开的 PDF', () => {
   // 钉住打包后的形态：argv[0] 是 exe，argv[1] 就是文件
@@ -44,5 +44,18 @@ describe('从命令行挑出要打开的 PDF', () => {
     expect(openablePathFromArgv(['app.exe', 'D:\\data.CSV'])).toBe('D:\\data.CSV');
     expect(openablePathFromArgv(['app.exe', 'D:\\data.tsv'])).toBe('D:\\data.tsv');
     expect(openablePathFromArgv(['app.exe', 'D:\\doc.docx'])).toBeUndefined();
+  });
+
+  it('openablePathsFromArgv 保留多个混合受支持文档并过滤开关与无关扩展名', () => {
+    expect(
+      openablePathsFromArgv([
+        'electron.exe',
+        'out/main/index.cjs',
+        '--user-data-dir=C:\\tmp',
+        'D:\\合同.pdf',
+        'D:\\忽略.docx',
+        'D:\\财务.xlsx',
+      ]),
+    ).toEqual(['D:\\合同.pdf', 'D:\\财务.xlsx']);
   });
 });

@@ -5,8 +5,12 @@
  */
 const OPENABLE_EXT_RE = /\.(pdf|xlsx|csv|tsv)$/i;
 
+export function openablePathsFromArgv(argv: readonly string[]): string[] {
+  return argv.slice(1).filter((arg) => !arg.startsWith('-') && OPENABLE_EXT_RE.test(arg));
+}
+
 export function openablePathFromArgv(argv: readonly string[]): string | undefined {
-  return argv.slice(1).find((arg) => !arg.startsWith('-') && OPENABLE_EXT_RE.test(arg));
+  return openablePathsFromArgv(argv)[0];
 }
 
 /** 保留旧导出名兼容既有单测。 */
