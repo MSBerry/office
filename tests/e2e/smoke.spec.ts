@@ -17,6 +17,7 @@ const SCAN_TXT = join(SAMPLES, 'scans', 'scan-01.txt');
 const SHEETS_CHART_XLSX = join(SAMPLES, 'sheets', 'wps', 'wps-chart.xlsx');
 const SHEETS_STYLES_XLSX = join(SAMPLES, 'sheets', 'generated', 'styles-matrix.xlsx');
 const SHEETS_ADVANCED_XLSX = join(SAMPLES, 'sheets', 'generated', 'advanced-features.xlsx');
+const SHEETS_FORMULAS_XLSX = join(SAMPLES, 'sheets', 'generated', 'formulas-suite.xlsx');
 const SHEETS_GBK_CSV = join(SAMPLES, 'sheets', 'csv', 'gbk-sales.csv');
 
 async function launchIsolated(extraArgs: string[] = []) {
@@ -638,6 +639,60 @@ test('S4 表格打印弹窗、一键导出矢量 PDF 并在本应用打开检索
     await win.getByTestId('recent-filter-all').click();
     await expect(recentList).toContainText('styles-s4.xlsx');
     await expect(recentList).toContainText('styles-s4_转PDF.pdf');
+  } finally {
+    await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('S5 收官验收：PDF 与表格同开切换、Univer 公式实时计算回写缓存值持久化及第三方许可核对', async () => {
+  if (!existsSync(CONTRACT_PDF) || !existsSync(SHEETS_FORMULAS_XLSX)) {
+    console.warn(`[test:e2e] 跳过 S5 用例：样本不存在（${SHEETS_FORMULAS_XLSX}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-s5-e2e-'));
+  const formulasCopy = join(workDir, 'formulas-s5.xlsx');
+  copyFileSync(SHEETS_FORMULAS_XLSX, formulasCopy);
+
+  // 同时以 PDF + 多表公式 .xlsx 混合启动，验证红/绿双标签共存与无缝切换
+  const { app, cleanup } = await launchIsolated([CONTRACT_PDF, formulasCopy]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.locator('[data-kind="pdf"]')).toHaveCount(1, { timeout: 25_000 });
+    await expect(win.locator('[data-kind="sheets"]')).toHaveCount(1, { timeout: 25_000 });
+
+    // 切到表格标签，等待 Univer 实时算完跨表公式并保存落盘
+    await win.locator('[data-kind="sheets"]').first().click();
+    await expect(win.getByTestId('sheets-workspace')).toBeVisible({ timeout: 20_000 });
+    // 等待公式引擎异步完成首次重算
+    await win.waitForTimeout(1500);
+    await win.getByTestId('sheets-btn-save').click();
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+
+    // 重读落盘后的 .xlsx，确认 Univer 算出的缓存结果与公式串均真实持久化（原样本由 openpyxl 生成不含缓存值）
+    const saved = await xlsxBytesToUniver(new Uint8Array(readFileSync(formulasCopy)), 's5-chk', 'formulas-s5.xlsx');
+    const sumSheet = Object.values(saved.sheets).find((s) => s.name === '汇总');
+    expect(sumSheet).toBeDefined();
+    expect(sumSheet?.cellData[1]?.[1]?.f).toContain('SUM');
+    expect(Number(sumSheet?.cellData[1]?.[1]?.v)).toBeCloseTo(19992.5, 2);
+    expect(Number(sumSheet?.cellData[3]?.[1]?.v)).toBeCloseTo(7831.5, 2);
+    expect(sumSheet?.cellData[6]?.[1]?.v).toBe('运营');
+    expect(sumSheet?.cellData[7]?.[1]?.v).toBe('安全兜底');
+    expect(Number(sumSheet?.cellData[9]?.[1]?.v)).toBe(4);
+
+    // 切回 PDF 标签，验证 PDFium 状态完整保留无重载崩溃
+    await win.locator('[data-kind="pdf"]').first().click();
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 15_000 });
+
+    // 打开关于弹窗核对第三方许可声明包含 Univer 与 @office-kit/xlsx
+    await win.getByRole('button', { name: '关于与更新' }).click();
+    await expect(win.getByRole('dialog', { name: '关于开卷办公' })).toBeVisible();
+    await win.getByRole('button', { name: '查看第三方许可声明（THIRD_PARTY_NOTICES）' }).click();
+    await expect(win.getByRole('dialog')).toContainText('Univer', { timeout: 10_000 });
+    await expect(win.getByRole('dialog')).toContainText('@office-kit/xlsx');
+    await win.getByRole('button', { name: '关闭关于弹窗' }).click();
   } finally {
     await cleanup();
     rmSync(workDir, { recursive: true, force: true });

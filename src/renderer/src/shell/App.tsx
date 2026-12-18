@@ -109,6 +109,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const [saveDialog, setSaveDialog] = useState<SaveChoiceDialogState | null>(null);
   const [quitState, setQuitState] = useState<QuitChecklistState | null>(null);
   const [sheetsMounted, setSheetsMounted] = useState(false);
+  const [openingSheetName, setOpeningSheetName] = useState<string | null>(null);
   const [exportCsvState, setExportCsvState] = useState<{
     sourceName: string;
     sourcePath: string;
@@ -288,6 +289,8 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           return;
         }
         const unitId = `sheet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const baseName = rawPath.split(/[\\/]/).pop() ?? rawPath;
+        setOpeningSheetName(baseName);
         try {
           const res = await window.kaijuan.jobs.run({
             kind: 'sheets-open',
@@ -325,6 +328,8 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           const msg = err instanceof Error ? err.message : String(err);
           window.kaijuan.log.write(`打开表格失败 ${rawPath}: ${msg}`);
           setToastError(`无法打开表格：${msg}`);
+        } finally {
+          setOpeningSheetName(null);
         }
         return;
       }
@@ -1118,6 +1123,16 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           >
             关闭
           </button>
+        </div>
+      )}
+
+      {/* 大表格后台解析加载提示条 */}
+      {openingSheetName !== null && (
+        <div
+          data-testid="sheets-loading-banner"
+          className="flex shrink-0 items-center gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-1.5 text-xs text-emerald-800"
+        >
+          <span>正在解析表格「{openingSheetName}」，请稍候…</span>
         </div>
       )}
 

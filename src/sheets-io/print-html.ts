@@ -154,6 +154,22 @@ function cleanGeneralNumber(val: number): string {
   return String(Number(val.toPrecision(12)));
 }
 
+const NUMBER_FORMAT_CACHE = new Map<string, Intl.NumberFormat>();
+
+function getNumberFormatter(useGrouping: boolean, minFrac: number, maxFrac: number): Intl.NumberFormat {
+  const key = `${useGrouping ? 1 : 0}:${minFrac}:${maxFrac}`;
+  let fmt = NUMBER_FORMAT_CACHE.get(key);
+  if (fmt === undefined) {
+    fmt = new Intl.NumberFormat('zh-CN', {
+      useGrouping,
+      minimumFractionDigits: minFrac,
+      maximumFractionDigits: maxFrac,
+    });
+    NUMBER_FORMAT_CACHE.set(key, fmt);
+  }
+  return fmt;
+}
+
 /** 根据数字格式串（OOXML numFmt pattern）将数值格式化为打印可读字符串。 */
 export function formatNumericValue(val: number, pattern?: string): string {
   if (!Number.isFinite(val)) return String(val);
@@ -171,11 +187,7 @@ export function formatNumericValue(val: number, pattern?: string): string {
 
   if (primary.includes('%')) {
     const pct = val * 100;
-    const formatted = pct.toLocaleString('zh-CN', {
-      useGrouping,
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    });
+    const formatted = getNumberFormatter(useGrouping, decimals, decimals).format(pct);
     return `${formatted}%`;
   }
 
@@ -183,20 +195,13 @@ export function formatNumericValue(val: number, pattern?: string): string {
   const currencyMatch = /["']?([¥￥$€£])["']?/.exec(primary);
   if (currencyMatch?.[1]) {
     const sym = currencyMatch[1];
-    const absText = Math.abs(val).toLocaleString('zh-CN', {
-      useGrouping: true,
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: decimals,
-    });
+    const absText = getNumberFormatter(true, decimals, decimals).format(Math.abs(val));
     return val < 0 ? `-${sym}${absText}` : `${sym}${absText}`;
   }
 
   if (useGrouping || primary.includes('0')) {
-    return val.toLocaleString('zh-CN', {
-      useGrouping,
-      minimumFractionDigits: decimals,
-      maximumFractionDigits: Math.max(decimals, primary.includes('#') && decimals === 0 ? 0 : decimals),
-    });
+    const maxFrac = Math.max(decimals, primary.includes('#') && decimals === 0 ? 0 : decimals);
+    return getNumberFormatter(useGrouping, decimals, maxFrac).format(val);
   }
 
   return cleanGeneralNumber(val);
@@ -399,6 +404,58 @@ function renderSheetSection(
 
   const showGrid = options.showGridlines && sheet.showGridlines !== 0;
 
+  // S5 性能优化：缓存 styleKey -> 基础 CSS 片段，避免 10 万单元格重复拼接相同样式
+  const styleCssCache = new Map<string, string>();
+  const compileStaticStyleCss = (style: UniverStyleData | undefined): string => {
+    if (!style) return 'vertical-align:middle;white-space:nowrap;';
+    const css: string[] = [];
+    if (style.ff) {
+      const cleanFont = style.ff.replace(/"/g, '');
+      css.push(`font-family:"${cleanFont}","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;`);
+    }
+    if (style.fs) css.push(`font-size:${style.fs}pt;`);
+    if (style.bl === 1) css.push('font-weight:700;');
+    if (style.it === 1) css.push('font-style:italic;');
+
+    const decorations: string[] = [];
+    if (style.ul?.s === 1) decorations.push('underline');
+    if (style.st?.s === 1) decorations.push('line-through');
+    if (decorations.length > 0) css.push(`text-decoration:${decorations.join(' ')};`);
+
+    const fg = normalizeColor(style.cl?.rgb);
+    if (fg) css.push(`color:${fg};`);
+    const bg = normalizeColor(style.bg?.rgb);
+    if (bg) css.push(`background-color:${bg};`);
+
+    const bt = borderSideToCss(style.bd?.t);
+    const bb = borderSideToCss(style.bd?.b);
+    const bl = borderSideToCss(style.bd?.l);
+    const br = borderSideToCss(style.bd?.r);
+    if (bt) css.push(`border-top:${bt};`);
+    if (bb) css.push(`border-bottom:${bb};`);
+    if (bl) css.push(`border-left:${bl};`);
+    if (br) css.push(`border-right:${br};`);
+
+    if (style.ht === 1) css.push('text-align:left;');
+    else if (style.ht === 2) css.push('text-align:center;');
+    else if (style.ht === 3) css.push('text-align:right;');
+
+    if (style.vt === 1) css.push('vertical-align:top;');
+    else if (style.vt === 3) css.push('vertical-align:bottom;');
+    else css.push('vertical-align:middle;');
+
+    if (style.tb === 3) {
+      css.push('white-space:pre-wrap;word-break:break-word;');
+    } else {
+      css.push('white-space:nowrap;');
+    }
+
+    if (style.tr?.v === 1) {
+      css.push('writing-mode:vertical-rl;text-orientation:upright;');
+    }
+    return css.join('');
+  };
+
   const renderDataRow = (viRow: number): string => {
     const r = visibleRows[viRow]!;
     const rowH = rowHeights[viRow]!;
@@ -419,58 +476,29 @@ function renderSheetSection(
         ? `${span.rs > 1 ? ` rowspan="${span.rs}"` : ''}${span.cs > 1 ? ` colspan="${span.cs}"` : ''}`
         : '';
 
-      const css: string[] = [];
-      if (style?.ff) {
-        const cleanFont = style.ff.replace(/"/g, '');
-        css.push(`font-family:"${cleanFont}","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;`);
-      }
-      if (style?.fs) css.push(`font-size:${style.fs}pt;`);
-      if (style?.bl === 1) css.push('font-weight:700;');
-      if (style?.it === 1) css.push('font-style:italic;');
-
-      const decorations: string[] = [];
-      if (style?.ul?.s === 1) decorations.push('underline');
-      if (style?.st?.s === 1) decorations.push('line-through');
-      if (decorations.length > 0) css.push(`text-decoration:${decorations.join(' ')};`);
-
-      const fg = normalizeColor(style?.cl?.rgb);
-      if (fg) css.push(`color:${fg};`);
-      const bg = normalizeColor(style?.bg?.rgb);
-      if (bg) css.push(`background-color:${bg};`);
-
-      // 显式边框覆盖网格线
-      const bt = borderSideToCss(style?.bd?.t);
-      const bb = borderSideToCss(style?.bd?.b);
-      const bl = borderSideToCss(style?.bd?.l);
-      const br = borderSideToCss(style?.bd?.r);
-      if (bt) css.push(`border-top:${bt};`);
-      if (bb) css.push(`border-bottom:${bb};`);
-      if (bl) css.push(`border-left:${bl};`);
-      if (br) css.push(`border-right:${br};`);
-
-      // 对齐：显式 > 按类型自动对齐（数字右对齐、布尔/错误居中、文本左对齐）
-      if (style?.ht === 1) css.push('text-align:left;');
-      else if (style?.ht === 2) css.push('text-align:center;');
-      else if (style?.ht === 3) css.push('text-align:right;');
-      else if (typeof cell?.v === 'number' && cell.t !== 3) css.push('text-align:right;');
-      else if (typeof cell?.v === 'boolean' || cell?.t === 3) css.push('text-align:center;');
-
-      if (style?.vt === 1) css.push('vertical-align:top;');
-      else if (style?.vt === 3) css.push('vertical-align:bottom;');
-      else css.push('vertical-align:middle;');
-
-      if (style?.tb === 3) {
-        css.push('white-space:pre-wrap;word-break:break-word;');
+      let baseCss: string;
+      if (typeof cell?.s === 'string') {
+        const cached = styleCssCache.get(cell.s);
+        if (cached !== undefined) {
+          baseCss = cached;
+        } else {
+          baseCss = compileStaticStyleCss(style);
+          styleCssCache.set(cell.s, baseCss);
+        }
       } else {
-        css.push('white-space:nowrap;');
+        baseCss = compileStaticStyleCss(style);
       }
 
-      if (style?.tr?.v === 1) {
-        css.push('writing-mode:vertical-rl;text-orientation:upright;');
+      // 无显式水平对齐时，按数据类型补充自动对齐（数字右对齐、布尔居中）
+      let autoAlign = '';
+      if (style?.ht === undefined) {
+        if (typeof cell?.v === 'number' && cell.t !== 3) autoAlign = 'text-align:right;';
+        else if (typeof cell?.v === 'boolean' || cell?.t === 3) autoAlign = 'text-align:center;';
       }
 
+      const fullCss = autoAlign !== '' ? `${autoAlign}${baseCss}` : baseCss;
       const text = formatCellText(cell, style);
-      const styleAttr = css.length > 0 ? ` style="${css.join('')}"` : '';
+      const styleAttr = fullCss !== '' ? ` style="${fullCss}"` : '';
       cellsHtml.push(`<td${spanAttr}${styleAttr}>${escapeHtml(text)}</td>`);
     }
 

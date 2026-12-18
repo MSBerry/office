@@ -2,7 +2,7 @@
 import { BrowserWindow, app } from 'electron';
 import { join } from 'node:path';
 import { CH } from '../shared/ipc.ts';
-import { openablePathFromArgv } from './argv.ts';
+import { openablePathsFromArgv } from './argv.ts';
 import { createAuthorizedFiles } from './authorized-files.ts';
 import { runJob } from './jobs.ts';
 import { createLogger } from './logger.ts';
@@ -23,14 +23,14 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
-    const path = openablePathFromArgv(argv);
+    const paths = openablePathsFromArgv(argv);
     if (win === undefined) return;
     if (win.isMinimized()) win.restore();
     win.focus();
-    if (path !== undefined) {
-      noteOpened(path);
-      log?.info(`第二实例送来 ${path}`);
-      win.webContents.send(CH.openFile, path);
+    for (const p of paths) {
+      noteOpened(p);
+      log?.info(`第二实例送来 ${p}`);
+      win.webContents.send(CH.openFile, p);
     }
   });
 
@@ -75,12 +75,18 @@ if (!app.requestSingleInstanceLock()) {
       void checkForUpdates(log);
     }
 
-    // 第一次启动时双击带进来的文件（PDF 或表格）
-    const first = openablePathFromArgv(process.argv);
-    if (first !== undefined) {
-      noteOpened(first);
-      log.info(`启动参数带来 ${first}`);
-      win.webContents.once('did-finish-load', () => win?.webContents.send(CH.openFile, first));
+    // 第一次启动时双击/拖入桌面图标带进来的一个或多个文件（PDF / 表格）
+    const initialPaths = openablePathsFromArgv(process.argv);
+    if (initialPaths.length > 0) {
+      for (const p of initialPaths) {
+        noteOpened(p);
+        log.info(`启动参数带来 ${p}`);
+      }
+      win.webContents.once('did-finish-load', () => {
+        for (const p of initialPaths) {
+          win?.webContents.send(CH.openFile, p);
+        }
+      });
     }
 
     win.on('closed', () => {

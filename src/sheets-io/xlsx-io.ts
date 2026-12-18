@@ -406,6 +406,96 @@ export async function xlsxBytesToUniver(
 export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8Array> {
   const wb = createWorkbook();
   const styleTable = data.styles ?? {};
+  // S5 性能优化：缓存 styleKey -> OOXML styleId，避免 10 万单元格大表重复执行 50 万次样式写入
+  const styleIdCache = new Map<string, number>();
+
+  const applyUniverStyleToCell = (
+    targetCell: ReturnType<typeof setCell>,
+    styleRef: string | UniverStyleData | null | undefined,
+  ): void => {
+    if (!styleRef) return;
+    let cacheKey: string | undefined;
+    let resolvedStyle: UniverStyleData | undefined;
+    if (typeof styleRef === 'string') {
+      const cached = styleIdCache.get(styleRef);
+      if (cached !== undefined) {
+        targetCell.styleId = cached;
+        return;
+      }
+      resolvedStyle = styleTable[styleRef];
+      cacheKey = styleRef;
+    } else if (typeof styleRef === 'object') {
+      resolvedStyle = styleRef;
+      const inlineKey = `inline:${JSON.stringify(styleRef)}`;
+      const cached = styleIdCache.get(inlineKey);
+      if (cached !== undefined) {
+        targetCell.styleId = cached;
+        return;
+      }
+      cacheKey = inlineKey;
+    }
+    if (!resolvedStyle) return;
+
+    const fontHex = normalizeHex6(resolvedStyle.cl?.rgb);
+    if (
+      resolvedStyle.ff ||
+      resolvedStyle.fs !== undefined ||
+      resolvedStyle.bl === 1 ||
+      resolvedStyle.it === 1 ||
+      resolvedStyle.ul?.s === 1 ||
+      resolvedStyle.st?.s === 1 ||
+      fontHex
+    ) {
+      setCellFont(
+        wb,
+        targetCell,
+        makeFont({
+          ...(resolvedStyle.ff ? { name: resolvedStyle.ff } : {}),
+          ...(resolvedStyle.fs !== undefined ? { size: resolvedStyle.fs } : {}),
+          ...(resolvedStyle.bl === 1 ? { bold: true } : {}),
+          ...(resolvedStyle.it === 1 ? { italic: true } : {}),
+          ...(resolvedStyle.ul?.s === 1 ? { underline: 'single' } : {}),
+          ...(resolvedStyle.st?.s === 1 ? { strike: true } : {}),
+          ...(fontHex ? { color: rgbColor(fontHex.slice(1)) } : {}),
+        }),
+      );
+    }
+
+    const bgHex = normalizeHex6(resolvedStyle.bg?.rgb);
+    if (bgHex) {
+      setCellBackgroundColor(wb, targetCell, rgbColor(bgHex.slice(1)));
+    }
+
+    const border = univerBorderToXlsx(resolvedStyle.bd);
+    if (border) {
+      setCellBorder(wb, targetCell, border);
+    }
+
+    const h = mapHAlignToXlsx(resolvedStyle.ht);
+    const v = mapVAlignToXlsx(resolvedStyle.vt);
+    const wrap = resolvedStyle.tb === 3;
+    const textRotation = univerTextRotationToXlsx(resolvedStyle.tr);
+    if (h || v || wrap || textRotation !== undefined) {
+      setCellAlignment(
+        wb,
+        targetCell,
+        makeAlignment({
+          ...(h ? { horizontal: h } : {}),
+          ...(v ? { vertical: v } : {}),
+          ...(wrap ? { wrapText: true } : {}),
+          ...(textRotation !== undefined ? { textRotation } : {}),
+        }),
+      );
+    }
+
+    if (resolvedStyle.n?.pattern && resolvedStyle.n.pattern !== 'General') {
+      setCellNumberFormat(wb, targetCell, resolvedStyle.n.pattern);
+    }
+
+    if (cacheKey !== undefined) {
+      styleIdCache.set(cacheKey, targetCell.styleId);
+    }
+  };
 
   for (const sid of data.sheetOrder) {
     const s = data.sheets[sid];
@@ -460,8 +550,8 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
           );
         } else if (cell.v !== undefined && cell.v !== null) {
           let val: CellValue;
-          if (cell.t === 3) val = Boolean(cell.v);
-          else if (cell.t === 2 && typeof cell.v === 'number') val = cell.v;
+          if (cell.t === 3 || typeof cell.v === 'boolean') val = Boolean(cell.v);
+          else if (typeof cell.v === 'number' && cell.t !== 4) val = cell.v;
           else if (isExcelErrorText(cell.v)) val = makeErrorValue(cell.v);
           else val = String(cell.v);
           createdCell = setCell(ws, r, c, val);
@@ -477,69 +567,12 @@ export async function univerToXlsxBytes(data: UniverWorkbookData): Promise<Uint8
           writeCellHyperlinkToWorksheet(ws, r - 1, c - 1, cell);
         }
 
-        const resolvedStyle: UniverStyleData | undefined =
-          typeof cell.s === 'string'
-            ? styleTable[cell.s]
-            : cell.s && typeof cell.s === 'object'
-              ? cell.s
-              : undefined;
-
-        if (resolvedStyle) {
-          const targetCell = createdCell ?? setCell(ws, r, c, null);
-          const fontHex = normalizeHex6(resolvedStyle.cl?.rgb);
-          if (
-            resolvedStyle.ff ||
-            resolvedStyle.fs !== undefined ||
-            resolvedStyle.bl === 1 ||
-            resolvedStyle.it === 1 ||
-            resolvedStyle.ul?.s === 1 ||
-            resolvedStyle.st?.s === 1 ||
-            fontHex
-          ) {
-            setCellFont(
-              wb,
-              targetCell,
-              makeFont({
-                ...(resolvedStyle.ff ? { name: resolvedStyle.ff } : {}),
-                ...(resolvedStyle.fs !== undefined ? { size: resolvedStyle.fs } : {}),
-                ...(resolvedStyle.bl === 1 ? { bold: true } : {}),
-                ...(resolvedStyle.it === 1 ? { italic: true } : {}),
-                ...(resolvedStyle.ul?.s === 1 ? { underline: 'single' } : {}),
-                ...(resolvedStyle.st?.s === 1 ? { strike: true } : {}),
-                ...(fontHex ? { color: rgbColor(fontHex.slice(1)) } : {}),
-              }),
-            );
-          }
-
-          const bgHex = normalizeHex6(resolvedStyle.bg?.rgb);
-          if (bgHex) {
-            setCellBackgroundColor(wb, targetCell, rgbColor(bgHex.slice(1)));
-          }
-
-          const border = univerBorderToXlsx(resolvedStyle.bd);
-          if (border) {
-            setCellBorder(wb, targetCell, border);
-          }
-
-          const h = mapHAlignToXlsx(resolvedStyle.ht);
-          const v = mapVAlignToXlsx(resolvedStyle.vt);
-          const wrap = resolvedStyle.tb === 3;
-          const textRotation = univerTextRotationToXlsx(resolvedStyle.tr);
-          if (h || v || wrap || textRotation !== undefined) {
-            setCellAlignment(
-              wb,
-              targetCell,
-              makeAlignment({
-                ...(h ? { horizontal: h } : {}),
-                ...(v ? { vertical: v } : {}),
-                ...(wrap ? { wrapText: true } : {}),
-                ...(textRotation !== undefined ? { textRotation } : {}),
-              }),
-            );
-          }
-
-          if (resolvedStyle.n?.pattern && resolvedStyle.n.pattern !== 'General') {
-            setCellNumberFormat(wb, targetCell, resolvedStyle.n.pattern);
+        if (cell.s !== undefined && cell.s !== null) {
+          const hasStyle =
+            typeof cell.s === 'string' ? styleTable[cell.s] !== undefined : typeof cell.s === 'object';
+          if (hasStyle) {
+            const targetCell = createdCell ?? setCell(ws, r, c, null);
+            applyUniverStyleToCell(targetCell, cell.s);
           }
         }
       }
