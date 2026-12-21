@@ -1,6 +1,7 @@
 import type { CsvEncoding, SheetSourceFormat } from '@shared/sheets.ts';
+import type { WordSourceFormat, WordTextEncoding } from '@shared/word.ts';
 
-export type TabKind = 'pdf' | 'sheets';
+export type TabKind = 'pdf' | 'sheets' | 'word';
 
 // 标签栏的纯逻辑：Windows 路径去重键、拖拽重排、关标签后落点、内存温和提示判定。
 export interface TabItem {
@@ -19,7 +20,11 @@ export interface TabItem {
   sourceFormat?: SheetSourceFormat;
   /** CSV 原编码，用于 Ctrl+S 原样写回不乱码。 */
   csvEncoding?: CsvEncoding;
-  /** 打开 .xlsx 时探测到的未支持原生对象（图表/透视表/宏/切片器等），用于提示与覆盖前防误删保护。 */
+  /** 文字文档源格式（docx / md / txt）。 */
+  wordFormat?: WordSourceFormat;
+  /** TXT / MD 原编码，用于 Ctrl+S 原样写回不乱码。 */
+  textEncoding?: WordTextEncoding;
+  /** 打开 .xlsx / .docx 时探测到的未支持原生对象，用于提示与覆盖前防误删保护。 */
   unsupportedFeatures?: string[];
   /** 是否存在未保存改动（显示标签圆点 •，关标签/退出时拦住提示）。 */
   dirty?: boolean;

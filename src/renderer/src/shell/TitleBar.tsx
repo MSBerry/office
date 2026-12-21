@@ -9,9 +9,10 @@ interface TitleBarProps {
   onSelectTab(id: string): void;
   onCloseTab(id: string): void;
   onNewSheet(): void;
+  onNewWord(): void;
 }
 
-export function TitleBar({ onSelectTab, onCloseTab, onNewSheet }: TitleBarProps): React.JSX.Element {
+export function TitleBar({ onSelectTab, onCloseTab, onNewSheet, onNewWord }: TitleBarProps): React.JSX.Element {
   const [maximized, setMaximized] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const tabs = useShellStore((s) => s.tabs);
@@ -54,7 +55,7 @@ export function TitleBar({ onSelectTab, onCloseTab, onNewSheet }: TitleBarProps)
               data-dirty={tab.dirty ? 'true' : 'false'}
               title={
                 tab.untitled
-                  ? `${tab.name}（未保存新建表格）`
+                  ? `${tab.name}（未保存新建${tab.kind === 'word' ? '文字文档' : '表格'}）`
                   : tab.dirty
                     ? `${tab.path}（有未保存改动）`
                     : tab.path
@@ -102,7 +103,11 @@ export function TitleBar({ onSelectTab, onCloseTab, onNewSheet }: TitleBarProps)
               ) : (
                 <span
                   className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-                    tab.kind === 'sheets' ? 'bg-emerald-600/85' : 'bg-red-500/80'
+                    tab.kind === 'sheets'
+                      ? 'bg-emerald-600/85'
+                      : tab.kind === 'word'
+                        ? 'bg-blue-600/85'
+                        : 'bg-red-500/80'
                   }`}
                   aria-hidden="true"
                 />
@@ -123,7 +128,7 @@ export function TitleBar({ onSelectTab, onCloseTab, onNewSheet }: TitleBarProps)
           );
         })}
 
-        {/* 新建空白表格快捷按钮 */}
+        {/* 新建空白表格 / 空白文字快捷按钮 */}
         <button
           type="button"
           data-testid="tab-new-sheet"
@@ -133,6 +138,16 @@ export function TitleBar({ onSelectTab, onCloseTab, onNewSheet }: TitleBarProps)
           className="mb-1 ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded text-sm font-semibold text-zinc-600 transition-colors hover:bg-zinc-300/70 hover:text-emerald-700"
         >
           +
+        </button>
+        <button
+          type="button"
+          data-testid="tab-new-word"
+          onClick={onNewWord}
+          title="新建空白文字文档"
+          aria-label="新建空白文档"
+          className="mb-1 flex h-6 shrink-0 items-center justify-center rounded px-1.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100"
+        >
+          文+
         </button>
       </div>
 

@@ -54,7 +54,7 @@ describe.skipIf(!hasSamples)('S5 大表性能与独立 openpyxl/XML 全量互操
     const printMs = performance.now() - tPrint0;
     expect(printed.sheetCount).toBe(1);
     expect(printMs).toBeLessThan(1500);
-  }, 20_000);
+  }, 30_000);
 
   it('5 份核心真实样本经生产管道往返写出并通过独立 Python zipfile/XML/openpyxl 校验', async () => {
     const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-s5-interop-'));

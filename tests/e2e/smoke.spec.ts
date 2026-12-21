@@ -7,6 +7,7 @@ import { imagesToPdfBytes } from '../../src/main/images-to-pdf.ts';
 import { writeSheetRecoverySnapshot } from '../../src/main/recovery.ts';
 import { createBlankWorkbookData } from '../../src/shared/sheets.ts';
 import { RES_CONDITIONAL_FORMATTING, RES_DATA_VALIDATION, RES_FILTER, RES_NOTE, xlsxBytesToUniver } from '../../src/sheets-io/index.ts';
+import { docxBytesToAst } from '../../src/word-io/index.ts';
 
 const SAMPLES = process.env.KAIJUAN_SAMPLES ?? 'F:/tmp/kaijuan-samples';
 const ARXIV_PDF = join(SAMPLES, 'public', 'arxiv-attention.pdf');
@@ -19,6 +20,8 @@ const SHEETS_STYLES_XLSX = join(SAMPLES, 'sheets', 'generated', 'styles-matrix.x
 const SHEETS_ADVANCED_XLSX = join(SAMPLES, 'sheets', 'generated', 'advanced-features.xlsx');
 const SHEETS_FORMULAS_XLSX = join(SAMPLES, 'sheets', 'generated', 'formulas-suite.xlsx');
 const SHEETS_GBK_CSV = join(SAMPLES, 'sheets', 'csv', 'gbk-sales.csv');
+const WORD_STYLES_DOCX = join(SAMPLES, 'word', 'generated', 'styles-matrix.docx');
+const WORD_TRACK_CHANGES_DOCX = join(SAMPLES, 'word', 'edge', 'with-track-changes.docx');
 
 async function launchIsolated(extraArgs: string[] = []) {
   const userDataDir = mkdtempSync(join(tmpdir(), 'kaijuan-e2e-'));
@@ -695,6 +698,88 @@ test('S5 收官验收：PDF 与表格同开切换、Univer 公式实时计算回
     await win.getByRole('button', { name: '关闭关于弹窗' }).click();
   } finally {
     await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('W1 三模块外壳：PDF/表格/文字同窗混开、审阅修订防误覆盖保护、Tiptap 编辑原子保存与首页文字筛选', async () => {
+  if (
+    !existsSync(CONTRACT_PDF) ||
+    !existsSync(SHEETS_STYLES_XLSX) ||
+    !existsSync(WORD_STYLES_DOCX) ||
+    !existsSync(WORD_TRACK_CHANGES_DOCX)
+  ) {
+    console.warn(`[test:e2e] 跳过 W1 文字模块用例：样本不存在（${WORD_STYLES_DOCX}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-w1-e2e-'));
+  const tcCopy = join(workDir, 'track-w1.docx');
+  const stylesWordCopy = join(workDir, 'styles-w1.docx');
+  copyFileSync(WORD_TRACK_CHANGES_DOCX, tcCopy);
+  copyFileSync(WORD_STYLES_DOCX, stylesWordCopy);
+
+  // 1. 打开含审阅修订的 .docx → 蓝标标签 + 顶部提醒条 + 点击保存拦截防误覆盖弹窗
+  const runGuard = await launchIsolated([tcCopy]);
+  try {
+    const win = await runGuard.app.firstWindow();
+    await expect(win.getByTestId('word-workspace')).toBeVisible({ timeout: 25_000 });
+    await expect(win.locator('[data-kind="word"]')).toHaveCount(1);
+    await expect(win.getByTestId('word-unsupported-banner')).toContainText('审阅修订');
+
+    await win.getByTestId('word-btn-save').click();
+    await expect(win.getByTestId('dialog-word-unsupported')).toContainText('审阅修订');
+    await win.getByTestId('dialog-word-unsupported').getByRole('button', { name: '取消' }).click();
+    await expect(win.getByTestId('dialog-word-unsupported')).toHaveCount(0);
+
+    // 点击标签栏「文+」新建空白文档，不带脏点
+    await win.getByTestId('tab-new-word').click();
+    await expect(win.locator('[data-kind="word"]')).toHaveCount(2);
+    await expect(win.locator('[data-kind="word"]').nth(1)).toContainText('未命名文档 1.docx');
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+  } finally {
+    await runGuard.cleanup();
+  }
+
+  // 2. 同时混开 PDF + 表格 + 文字三大模块 → 编辑中文并保存回盘 → 重读 .docx 验证持久化 + 首页「文字」筛选
+  const runMix = await launchIsolated([CONTRACT_PDF, SHEETS_STYLES_XLSX, stylesWordCopy]);
+  try {
+    const win = await runMix.app.firstWindow();
+    await expect(win.locator('[data-kind="pdf"]')).toHaveCount(1, { timeout: 25_000 });
+    await expect(win.locator('[data-kind="sheets"]')).toHaveCount(1, { timeout: 25_000 });
+    await expect(win.locator('[data-kind="word"]')).toHaveCount(1, { timeout: 25_000 });
+
+    await win.locator('[data-kind="word"]').first().click();
+    await expect(win.getByTestId('word-workspace')).toBeVisible({ timeout: 15_000 });
+    const prose = win.locator('[data-testid="word-workspace"] .kaijuan-word-prose');
+    await expect(prose).toContainText('2026年度技术架构评审报告');
+    await expect(prose.locator('table')).toHaveCount(1);
+    await expect(prose.locator('img')).toHaveCount(1);
+
+    // 在编辑器内输入中文并 Ctrl+S 原子保存
+    await prose.click();
+    await win.keyboard.insertText('开卷第三期实测文本');
+    await expect(win.getByTestId('tab-dirty-dot')).toBeVisible();
+    await win.getByTestId('word-btn-save').click();
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+
+    // 独立重读落盘后的 .docx，确认新增中文、原表格与内嵌图片均完好保留
+    const reopened = docxBytesToAst(new Uint8Array(readFileSync(stylesWordCopy)));
+    const dump = JSON.stringify(reopened);
+    expect(dump).toContain('开卷第三期实测文本');
+    expect(dump).toContain('¥128,500.00');
+    expect(dump).toContain('"kind":"image"');
+
+    // 回首页验证「文字」分类筛选与「新建空白文档」入口
+    await win.getByTestId('tab-home').click();
+    await expect(win.getByTestId('btn-new-word')).toBeVisible();
+    await win.getByTestId('recent-filter-word').click();
+    await expect(win.getByTestId('recent-list')).toContainText('styles-w1.docx');
+    await expect(win.getByTestId('recent-list')).not.toContainText('contract.pdf');
+  } finally {
+    await runMix.cleanup();
     rmSync(workDir, { recursive: true, force: true });
   }
 });

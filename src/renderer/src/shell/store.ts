@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import type { AppInfo, FileStamp, RecentItem, RecoverySnapshot, UpdaterStatus } from '@shared/ipc.ts';
 import type { SheetSourceFormat } from '@shared/sheets.ts';
+import type { WordSourceFormat } from '@shared/word.ts';
 import {
   memoryNoticeForTabs,
   nextActiveAfterClose,
@@ -59,6 +60,7 @@ export interface ShellState {
       clearSignature?: boolean;
       clearUnsupported?: boolean;
       sourceFormat?: SheetSourceFormat;
+      wordFormat?: WordSourceFormat;
     },
   ): void;
   setSidebarPanel(panel: SidebarPanel): void;
@@ -210,6 +212,7 @@ export const useShellStore = create<ShellState>((set, get) => ({
           mtimeMs: updates.stamp.mtimeMs,
           untitled: false,
           sourceFormat: updates.sourceFormat ?? tab.sourceFormat,
+          wordFormat: updates.wordFormat ?? tab.wordFormat,
           hasSignature: updates.clearSignature ? false : tab.hasSignature,
           unsupportedFeatures: updates.clearUnsupported ? [] : tab.unsupportedFeatures,
           dirty: false,

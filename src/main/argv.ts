@@ -3,7 +3,7 @@
  * argv[0] 永远是可执行文件，跳过；开发模式下 argv[1] 是 out/main/index.cjs，
  * 靠扩展名白名单把它排除掉。
  */
-const OPENABLE_EXT_RE = /\.(pdf|xlsx|csv|tsv)$/i;
+const OPENABLE_EXT_RE = /\.(pdf|xlsx|csv|tsv|docx|md|txt)$/i;
 
 export function openablePathsFromArgv(argv: readonly string[]): string[] {
   return argv.slice(1).filter((arg) => !arg.startsWith('-') && OPENABLE_EXT_RE.test(arg));

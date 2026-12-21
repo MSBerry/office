@@ -16,6 +16,12 @@ export type SaveChoiceDialogState =
       resolve: (choice: 'overwrite' | 'save-as' | 'cancel') => void;
     }
   | {
+      kind: 'word-unsupported';
+      tabName: string;
+      features: string[];
+      resolve: (choice: 'overwrite' | 'save-as' | 'cancel') => void;
+    }
+  | {
       kind: 'csv-loss';
       tabName: string;
       reasons: string[];
@@ -97,6 +103,47 @@ export function SaveChoiceDialog({
               type="button"
               onClick={() => dialog.resolve('save-as')}
               className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+            >
+              另存为副本（推荐）
+            </button>
+            <button
+              type="button"
+              onClick={() => dialog.resolve('overwrite')}
+              className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+            >
+              仍覆盖原文件
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (dialog.kind === 'word-unsupported') {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+        <div
+          data-testid="dialog-word-unsupported"
+          className="w-full max-w-md space-y-4 rounded-xl bg-white p-5 text-sm text-zinc-800 shadow-xl"
+        >
+          <h3 className="text-base font-semibold text-amber-800">直接覆盖可能丢失原文档中的复杂对象</h3>
+          <p className="text-xs leading-relaxed text-zinc-600">
+            「{dialog.tabName}」包含当前版本暂未完整编辑支持的原生对象：
+            <span className="font-semibold text-amber-900">{dialog.features.join('、')}</span>。
+            直接覆盖保存将仅保留正文、样式、表格与图片，上述对象会丢失。为保护原件，建议选择「另存为副本」。
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => dialog.resolve('cancel')}
+              className="rounded border border-zinc-300 px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => dialog.resolve('save-as')}
+              className="rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
             >
               另存为副本（推荐）
             </button>

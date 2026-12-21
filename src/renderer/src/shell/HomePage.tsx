@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useShellStore } from './store.ts';
 
-type RecentFilter = 'all' | 'pdf' | 'sheets';
+type RecentFilter = 'all' | 'pdf' | 'sheets' | 'word';
 
 interface HomePageProps {
   onOpenDialog(): void;
   onNewSheet(): void;
+  onNewWord(): void;
   onSheetToPdf(): void;
   onOpenPath(path: string): void;
   onRemoveRecent(path: string): void;
@@ -14,6 +15,10 @@ interface HomePageProps {
 
 function isSheetPath(path: string): boolean {
   return /\.(xlsx|csv|tsv)$/i.test(path);
+}
+
+function isWordPath(path: string): boolean {
+  return /\.(docx|docm|md|markdown|txt)$/i.test(path);
 }
 
 function fileNameOf(path: string): string {
@@ -41,6 +46,7 @@ function formatTime(ts: number): string {
 export function HomePage({
   onOpenDialog,
   onNewSheet,
+  onNewWord,
   onSheetToPdf,
   onOpenPath,
   onRemoveRecent,
@@ -54,11 +60,13 @@ export function HomePage({
   const [recentFilter, setRecentFilter] = useState<RecentFilter>('all');
 
   const missingCount = recent.filter((item) => item.missing).length;
-  const pdfCount = recent.filter((item) => !isSheetPath(item.path)).length;
+  const pdfCount = recent.filter((item) => !isSheetPath(item.path) && !isWordPath(item.path)).length;
   const sheetCount = recent.filter((item) => isSheetPath(item.path)).length;
+  const wordCount = recent.filter((item) => isWordPath(item.path)).length;
   const filteredRecent = recent.filter((item) => {
-    if (recentFilter === 'pdf') return !isSheetPath(item.path);
+    if (recentFilter === 'pdf') return !isSheetPath(item.path) && !isWordPath(item.path);
     if (recentFilter === 'sheets') return isSheetPath(item.path);
+    if (recentFilter === 'word') return isWordPath(item.path);
     return true;
   });
 
@@ -70,15 +78,23 @@ export function HomePage({
           <div className="space-y-1">
             <h1 className="text-lg font-semibold text-zinc-900">开卷办公</h1>
             <p className="text-xs text-zinc-500">
-              本地离线办公套件（PDF + 表格） · 支持将 .pdf / .xlsx / .csv 直接拖入窗口打开（Ctrl+O）
+              本地离线办公套件（PDF + 表格 + 文字） · 支持将 .pdf / .xlsx / .csv / .docx / .md / .txt 直接拖入窗口打开（Ctrl+O）
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              data-testid="btn-new-word"
+              onClick={onNewWord}
+              className="rounded-lg bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white shadow-2xs hover:bg-indigo-700 active:bg-indigo-800"
+            >
+              新建空白文档
+            </button>
+            <button
+              type="button"
               data-testid="btn-new-sheet"
               onClick={onNewSheet}
-              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-2xs hover:bg-emerald-700 active:bg-emerald-800"
+              className="rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white shadow-2xs hover:bg-emerald-700 active:bg-emerald-800"
             >
               新建空白表格
             </button>
@@ -86,7 +102,7 @@ export function HomePage({
               type="button"
               data-testid="btn-open-file"
               onClick={onOpenDialog}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-2xs hover:bg-blue-700 active:bg-blue-800"
+              className="rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white shadow-2xs hover:bg-blue-700 active:bg-blue-800"
             >
               打开文件
             </button>
@@ -106,6 +122,7 @@ export function HomePage({
                       { id: 'all', label: `全部 (${recent.length})` },
                       { id: 'pdf', label: `PDF (${pdfCount})` },
                       { id: 'sheets', label: `表格 (${sheetCount})` },
+                      { id: 'word', label: `文字 (${wordCount})` },
                     ] as const
                   ).map((f) => (
                     <button
@@ -147,6 +164,7 @@ export function HomePage({
               <ul className="divide-y divide-zinc-100" data-testid="recent-list">
                 {filteredRecent.map((item) => {
                   const sheet = isSheetPath(item.path);
+                  const word = isWordPath(item.path);
                   return (
                   <li
                     key={item.path}
@@ -166,10 +184,12 @@ export function HomePage({
                             ? 'bg-zinc-200 text-zinc-400'
                             : sheet
                               ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-red-50 text-red-600'
+                              : word
+                                ? 'bg-blue-50 text-blue-700'
+                                : 'bg-red-50 text-red-600'
                         }`}
                       >
-                        {sheet ? '表格' : 'PDF'}
+                        {sheet ? '表格' : word ? '文字' : 'PDF'}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
