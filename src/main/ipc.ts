@@ -138,9 +138,10 @@ export function registerIpc(deps: IpcDeps): void {
     const result = await dialog.showOpenDialog({
       properties: ['openFile'],
       filters: [
-        { name: '所有支持文档（PDF / 表格）', extensions: ['pdf', 'xlsx', 'csv', 'tsv'] },
+        { name: '所有支持文档（PDF / 表格 / 文字）', extensions: ['pdf', 'xlsx', 'csv', 'tsv', 'docx', 'md', 'txt'] },
         { name: 'PDF 文档', extensions: ['pdf'] },
         { name: '电子表格（.xlsx / .csv / .tsv）', extensions: ['xlsx', 'csv', 'tsv'] },
+        { name: '文字文档（.docx / .md / .txt）', extensions: ['docx', 'md', 'txt'] },
       ],
     });
     return result.canceled ? undefined : result.filePaths[0];
@@ -378,6 +379,8 @@ export function registerIpc(deps: IpcDeps): void {
     'ocr',
     'sheets-open',
     'sheets-serialize',
+    'word-open',
+    'word-serialize',
   ]);
 
   ipcMain.handle(CH.jobsRun, async (_e, request: unknown): Promise<JobResult> => {
@@ -395,7 +398,7 @@ export function registerIpc(deps: IpcDeps): void {
         }
       },
     });
-    if (result.ok && result.kind === 'sheets-open') {
+    if (result.ok && (result.kind === 'sheets-open' || result.kind === 'word-open')) {
       noteOpened(result.path);
     }
     return result;

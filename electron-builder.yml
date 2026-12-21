@@ -18,6 +18,10 @@ files:
   - '!{tsconfig.node.json,tsconfig.web.json,pytest.ini}'
   - '!{.editorconfig,.gitignore,.npmrc,dev-app-update.yml}'
   - '!**/*.map'
+  - '!**/*.d.ts'
+  # @office-kit/xlsx 与 docx 已由 electron-vite 按需 tree-shake 打包进 out/main/jobs.cjs，不重复打入 app.asar（节省 ~25 MB）
+  - '!node_modules/@office-kit/xlsx/**'
+  - '!node_modules/docx/**'
   # 设计 §7.5：onnxruntime-node 只打包 Windows x64 的原生库，裁掉 macOS / Linux / win32-arm64（省 ~238 MB 未压缩）
   - '!node_modules/onnxruntime-node/bin/napi-v6/darwin/**'
   - '!node_modules/onnxruntime-node/bin/napi-v6/linux/**'
@@ -74,6 +78,21 @@ fileAssociations:
   - ext: csv
     name: CSV 表格
     description: 逗号分隔值表格 (.csv)
+    role: Editor
+    icon: build/icon.ico
+  - ext: docx
+    name: Word 文档
+    description: Word 文字文档 (.docx)
+    role: Editor
+    icon: build/icon.ico
+  - ext: md
+    name: Markdown 文档
+    description: Markdown 文本文档 (.md)
+    role: Editor
+    icon: build/icon.ico
+  - ext: txt
+    name: 纯文本文档
+    description: 纯文本文档 (.txt)
     role: Editor
     icon: build/icon.ico
 

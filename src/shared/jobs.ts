@@ -1,6 +1,7 @@
 // 任务协议：运行在独立 utilityProcess 里的重活（smoke / merge / split / pdf-to-images / images-to-pdf / compress / encrypt / decrypt）。
 import type { SplitPart } from './split-plan.ts';
 import type { CsvEncoding, SheetSourceFormat, UniverWorkbookData } from './sheets.ts';
+import type { KaijuanDocAst, WordSourceFormat, WordTextEncoding } from './word.ts';
 
 export type CompressPresetId = 'light' | 'medium' | 'strong';
 export type ImagePdfPageSize = 'a4' | 'letter' | 'image';
@@ -103,6 +104,21 @@ export interface SheetsSerializeRequest {
   sheetId?: string;
 }
 
+export interface WordOpenRequest {
+  kind: 'word-open';
+  jobId: string;
+  sourcePath: string;
+}
+
+export interface WordSerializeRequest {
+  kind: 'word-serialize';
+  jobId: string;
+  html: string;
+  baseAst?: KaijuanDocAst;
+  format: WordSourceFormat;
+  textEncoding?: WordTextEncoding;
+}
+
 export type JobRequest =
   | SmokeRequest
   | MergeRequest
@@ -114,7 +130,9 @@ export type JobRequest =
   | DecryptRequest
   | OcrRequest
   | SheetsOpenRequest
-  | SheetsSerializeRequest;
+  | SheetsSerializeRequest
+  | WordOpenRequest
+  | WordSerializeRequest;
 
 export interface JobProgress {
   jobId: string;
@@ -217,6 +235,27 @@ export interface SheetsSerializeOk {
   bytes: Uint8Array;
 }
 
+export interface WordOpenOk {
+  ok: true;
+  kind: 'word-open';
+  path: string;
+  name: string;
+  sizeBytes: number;
+  mtimeMs: number;
+  sourceFormat: WordSourceFormat;
+  textEncoding?: WordTextEncoding;
+  unsupportedFeatures: string[];
+  ast: KaijuanDocAst;
+  html: string;
+}
+
+export interface WordSerializeOk {
+  ok: true;
+  kind: 'word-serialize';
+  bytes: Uint8Array;
+  ast: KaijuanDocAst;
+}
+
 export interface JobFailed {
   ok: false;
   cancelled?: boolean;
@@ -235,6 +274,8 @@ export type JobResult =
   | OcrOk
   | SheetsOpenOk
   | SheetsSerializeOk
+  | WordOpenOk
+  | WordSerializeOk
   | JobFailed;
 
 /** 主进程 ↔ 任务进程内部通信信封。 */

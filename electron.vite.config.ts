@@ -6,8 +6,8 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   main: {
-    // @office-kit/xlsx 为纯 ESM 包（exports 仅含 import），需由构建器打入 jobs.cjs，避免 CJS require() 报 ERR_PACKAGE_PATH_NOT_EXPORTED
-    plugins: [externalizeDepsPlugin({ exclude: ['@office-kit/xlsx'] })],
+    // @office-kit/xlsx（纯 ESM）与 docx（含多份冗余 UMD/IIFE/ESM 产物共 23MB）由构建器按需 tree-shake 打入 jobs.cjs
+    plugins: [externalizeDepsPlugin({ exclude: ['@office-kit/xlsx', 'docx'] })],
     build: {
       // ⚠️ 必须是对象形式 + 显式 cjs。改成 build.rollupOptions.input 的话 vite 8 仍按 lib 模式处理，
       // 会报 Option "build.lib.name" is required when output formats include "umd" or "iife"。

@@ -20,6 +20,17 @@ import {
   univerToXlsxBytes,
   xlsxBytesToUniver,
 } from '../sheets-io/index.ts';
+import {
+  astToDocxBytes,
+  astToEditorHtml,
+  astToMdBytes,
+  astToTxtBytes,
+  docxBytesToAst,
+  editorHtmlToAst,
+  mdBytesToAst,
+  scanDocxBytes,
+  txtBytesToAst,
+} from '../word-io/index.ts';
 import type {
   CompressItemResult,
   CompressRequest,
@@ -36,6 +47,8 @@ import type {
   SheetsOpenRequest,
   SheetsSerializeRequest,
   SplitRequest,
+  WordOpenRequest,
+  WordSerializeRequest,
 } from '../shared/jobs.ts';
 import { parsePageRange } from '../shared/page-range.ts';
 
@@ -857,6 +870,94 @@ async function runSheetsSerialize(req: SheetsSerializeRequest): Promise<JobResul
   return { ok: true, kind: 'sheets-serialize', bytes };
 }
 
+async function runWordOpen(req: WordOpenRequest): Promise<JobResult> {
+  const real = realpathSync.native(req.sourcePath);
+  const stat = statSync(real);
+  const name = basename(real);
+  const ext = extname(real).toLowerCase();
+  const rawBytes = new Uint8Array(await readFile(real));
+
+  if (ext === '.txt') {
+    const { ast, encoding } = txtBytesToAst(rawBytes);
+    return {
+      ok: true,
+      kind: 'word-open',
+      path: real,
+      name,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      sourceFormat: 'txt',
+      textEncoding: encoding,
+      unsupportedFeatures: [],
+      ast,
+      html: astToEditorHtml(ast),
+    };
+  }
+
+  if (ext === '.md' || ext === '.markdown') {
+    const { ast, encoding } = mdBytesToAst(rawBytes);
+    return {
+      ok: true,
+      kind: 'word-open',
+      path: real,
+      name,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      sourceFormat: 'md',
+      textEncoding: encoding,
+      unsupportedFeatures: [],
+      ast,
+      html: astToEditorHtml(ast),
+    };
+  }
+
+  if (ext === '.docx' || ext === '.docm') {
+    const scan = scanDocxBytes(rawBytes);
+    if (scan.kind === 'encrypted') {
+      return {
+        ok: false,
+        error: '暂不支持打开带密码加密的文字文档，请先在 Word 或 WPS 中解除密码后再打开。',
+      };
+    }
+    if (scan.kind === 'corrupt') {
+      return {
+        ok: false,
+        error: '文件已损坏或不是有效的 Word (.docx) 文档。',
+      };
+    }
+    const ast = docxBytesToAst(rawBytes);
+    return {
+      ok: true,
+      kind: 'word-open',
+      path: real,
+      name,
+      sizeBytes: stat.size,
+      mtimeMs: stat.mtimeMs,
+      sourceFormat: 'docx',
+      unsupportedFeatures: scan.features,
+      ast,
+      html: astToEditorHtml(ast),
+    };
+  }
+
+  return {
+    ok: false,
+    error: `暂不支持打开该文字格式（${ext || '未知扩展名'}），请使用 .docx、.md 或 .txt。`,
+  };
+}
+
+async function runWordSerialize(req: WordSerializeRequest): Promise<JobResult> {
+  const ast = editorHtmlToAst(req.html, req.baseAst);
+  if (req.format === 'txt') {
+    return { ok: true, kind: 'word-serialize', bytes: astToTxtBytes(ast, req.textEncoding ?? 'utf-8'), ast };
+  }
+  if (req.format === 'md') {
+    return { ok: true, kind: 'word-serialize', bytes: astToMdBytes(ast, req.textEncoding ?? 'utf-8'), ast };
+  }
+  const bytes = await astToDocxBytes(ast);
+  return { ok: true, kind: 'word-serialize', bytes, ast };
+}
+
 const abortController = new AbortController();
 
 process.parentPort.on('message', (event) => {
@@ -894,6 +995,10 @@ process.parentPort.on('message', (event) => {
         result = await runSheetsOpen(request);
       } else if (request.kind === 'sheets-serialize') {
         result = await runSheetsSerialize(request);
+      } else if (request.kind === 'word-open') {
+        result = await runWordOpen(request);
+      } else if (request.kind === 'word-serialize') {
+        result = await runWordSerialize(request);
       } else {
         throw new Error(`未知任务类型 ${String((request as { kind?: unknown }).kind)}`);
       }

@@ -39,11 +39,14 @@ describe('从命令行挑出要打开的 PDF', () => {
     expect(pdfPathFromArgv(['app.exe'])).toBeUndefined();
   });
 
-  it('openablePathFromArgv 同时支持 .pdf / .xlsx / .csv / .tsv', () => {
+  it('openablePathFromArgv 同时支持 .pdf / .xlsx / .csv / .tsv / .docx / .md / .txt', () => {
     expect(openablePathFromArgv(['app.exe', 'D:\\报表.xlsx'])).toBe('D:\\报表.xlsx');
     expect(openablePathFromArgv(['app.exe', 'D:\\data.CSV'])).toBe('D:\\data.CSV');
     expect(openablePathFromArgv(['app.exe', 'D:\\data.tsv'])).toBe('D:\\data.tsv');
-    expect(openablePathFromArgv(['app.exe', 'D:\\doc.docx'])).toBeUndefined();
+    expect(openablePathFromArgv(['app.exe', 'D:\\公文.docx'])).toBe('D:\\公文.docx');
+    expect(openablePathFromArgv(['app.exe', 'D:\\说明.md'])).toBe('D:\\说明.md');
+    expect(openablePathFromArgv(['app.exe', 'D:\\通知.TXT'])).toBe('D:\\通知.TXT');
+    expect(openablePathFromArgv(['app.exe', 'D:\\archive.zip'])).toBeUndefined();
   });
 
   it('openablePathsFromArgv 保留多个混合受支持文档并过滤开关与无关扩展名', () => {
@@ -53,9 +56,10 @@ describe('从命令行挑出要打开的 PDF', () => {
         'out/main/index.cjs',
         '--user-data-dir=C:\\tmp',
         'D:\\合同.pdf',
-        'D:\\忽略.docx',
+        'D:\\忽略.zip',
         'D:\\财务.xlsx',
+        'D:\\报告.docx',
       ]),
-    ).toEqual(['D:\\合同.pdf', 'D:\\财务.xlsx']);
+    ).toEqual(['D:\\合同.pdf', 'D:\\财务.xlsx', 'D:\\报告.docx']);
   });
 });

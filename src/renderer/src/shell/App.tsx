@@ -10,6 +10,7 @@ import {
   type SheetSourceFormat,
   type UniverWorkbookData,
 } from '@shared/sheets.ts';
+import { createBlankWordAst, type KaijuanDocAst, type WordSourceFormat } from '@shared/word.ts';
 import { createPdfEngine } from '@renderer/modules/pdf/engine.ts';
 import { pdfModule } from '@renderer/modules/pdf/PdfModule.tsx';
 import { createPdfPlugins } from '@renderer/modules/pdf/plugins.ts';
@@ -20,6 +21,7 @@ import {
   type SheetPrintDialogMode,
 } from '@renderer/modules/sheets/PrintExportPdfDialog.tsx';
 import type { SheetsHostHandle } from '@renderer/modules/sheets/SheetsHost.tsx';
+import type { WordHostHandle } from '@renderer/modules/word/WordHost.tsx';
 import { AboutDialog } from './AboutDialog.tsx';
 import { CompressDialog } from './CompressDialog.tsx';
 import { HomePage } from './HomePage.tsx';
@@ -39,13 +41,33 @@ import { normalizePathKey } from './tabs.ts';
 import { TitleBar } from './TitleBar.tsx';
 
 const LazySheetsHost = lazy(() => import('@renderer/modules/sheets/SheetsHost.tsx'));
+const LazyWordHost = lazy(() => import('@renderer/modules/word/WordHost.tsx'));
 
 const MODULES: readonly DocumentModule[] = [pdfModule];
 const RECOVERY_INTERVAL_MS = 180_000; // 设计 §6：有未保存改动每 3 分钟写一次崩溃恢复副本
 const SHEET_EXT_RE = /\.(xlsx|csv|tsv)$/i;
+const WORD_EXT_RE = /\.(docx|docm|md|markdown|txt)$/i;
 
 function isSheetPath(path: string): boolean {
   return SHEET_EXT_RE.test(path);
+}
+
+function isWordPath(path: string): boolean {
+  return WORD_EXT_RE.test(path);
+}
+
+function wordFormatFromPath(path: string, fallback: WordSourceFormat = 'docx'): WordSourceFormat {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md';
+  if (lower.endsWith('.txt')) return 'txt';
+  if (lower.endsWith('.docx')) return 'docx';
+  return fallback;
+}
+
+function saveFiltersForWord(format: WordSourceFormat): SaveDialogFilter[] {
+  if (format === 'md') return [{ name: 'Markdown 文档 (.md)', extensions: ['md'] }];
+  if (format === 'txt') return [{ name: '纯文本文档 (.txt)', extensions: ['txt'] }];
+  return [{ name: 'Word 文档 (.docx)', extensions: ['docx'] }];
 }
 
 function sheetFormatFromPath(path: string, fallback: SheetSourceFormat = 'xlsx'): SheetSourceFormat {
@@ -109,6 +131,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const [saveDialog, setSaveDialog] = useState<SaveChoiceDialogState | null>(null);
   const [quitState, setQuitState] = useState<QuitChecklistState | null>(null);
   const [sheetsMounted, setSheetsMounted] = useState(false);
+  const [wordMounted, setWordMounted] = useState(false);
   const [openingSheetName, setOpeningSheetName] = useState<string | null>(null);
   const [exportCsvState, setExportCsvState] = useState<{
     sourceName: string;
@@ -126,7 +149,30 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const sheetsHostRef = useRef<SheetsHostHandle>(null);
   const sheetsReadyRef = useRef(false);
   const pendingSheetWorkbooksRef = useRef<Array<{ unitId: string; data: UniverWorkbookData }>>([]);
+  const wordHostRef = useRef<WordHostHandle>(null);
+  const wordReadyRef = useRef(false);
+  const pendingWordDocsRef = useRef<Array<{ docId: string; html: string; ast: KaijuanDocAst }>>([]);
   const untitledSeqRef = useRef(0);
+  const untitledWordSeqRef = useRef(0);
+
+  const flushPendingWords = useCallback((): void => {
+    wordReadyRef.current = true;
+    const host = wordHostRef.current;
+    if (!host) return;
+    const queued = pendingWordDocsRef.current.splice(0);
+    for (const item of queued) {
+      host.openDocument(item.docId, item.html, item.ast);
+    }
+  }, []);
+
+  const loadWordIntoHost = useCallback((docId: string, html: string, ast: KaijuanDocAst): void => {
+    setWordMounted(true);
+    if (wordReadyRef.current && wordHostRef.current !== null) {
+      wordHostRef.current.openDocument(docId, html, ast);
+    } else {
+      pendingWordDocsRef.current.push({ docId, html, ast });
+    }
+  }, []);
 
   const flushPendingSheets = useCallback((): void => {
     sheetsReadyRef.current = true;
@@ -181,6 +227,22 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       new Promise((resolve) => {
         setSaveDialog({
           kind: 'sheets-unsupported',
+          tabName,
+          features,
+          resolve: (choice) => {
+            setSaveDialog(null);
+            resolve(choice);
+          },
+        });
+      }),
+    [],
+  );
+
+  const askWordUnsupportedChoice = useCallback(
+    (tabName: string, features: string[]): Promise<'overwrite' | 'save-as' | 'cancel'> =>
+      new Promise((resolve) => {
+        setSaveDialog({
+          kind: 'word-unsupported',
           tabName,
           features,
           resolve: (choice) => {
@@ -275,6 +337,28 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     loadWorkbookIntoHost(unitId, blank);
   }, [addOrActivateTab, loadWorkbookIntoHost, setToastError]);
 
+  const createNewWord = useCallback((): void => {
+    setToastError(null);
+    untitledWordSeqRef.current += 1;
+    const seq = untitledWordSeqRef.current;
+    const docId = `word-new-${Date.now()}-${seq}`;
+    const name = `未命名文档 ${seq}.docx`;
+    const blankAst = createBlankWordAst();
+    addOrActivateTab({
+      id: docId,
+      kind: 'word',
+      path: '',
+      name,
+      url: '',
+      token: '',
+      sizeBytes: 0,
+      untitled: true,
+      wordFormat: 'docx',
+      dirty: false,
+    });
+    loadWordIntoHost(docId, '<p></p>', blankAst);
+  }, [addOrActivateTab, loadWordIntoHost, setToastError]);
+
   const openPath = useCallback(
     async (rawPath: string): Promise<void> => {
       if (isSheetPath(rawPath)) {
@@ -334,9 +418,61 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         return;
       }
 
+      if (isWordPath(rawPath)) {
+        setToastError(null);
+        const existing = useShellStore
+          .getState()
+          .tabs.find((t) => !t.untitled && t.path !== '' && normalizePathKey(t.path) === normalizePathKey(rawPath));
+        if (existing !== undefined) {
+          setActiveTab(existing.id);
+          return;
+        }
+        const docId = `word-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const baseName = rawPath.split(/[\\/]/).pop() ?? rawPath;
+        setOpeningSheetName(baseName);
+        try {
+          const res = await window.kaijuan.jobs.run({
+            kind: 'word-open',
+            jobId: `job-${docId}`,
+            sourcePath: rawPath,
+          });
+          if (!res.ok || res.kind !== 'word-open') {
+            const errMsg = res.ok ? '打开文字文档返回了异常结果' : res.error;
+            window.kaijuan.log.write(`打开文字文档失败 ${rawPath}: ${errMsg}`);
+            setToastError(errMsg);
+            return;
+          }
+          const { existed, tab } = addOrActivateTab({
+            id: docId,
+            kind: 'word',
+            path: res.path,
+            name: res.name,
+            url: '',
+            token: '',
+            sizeBytes: res.sizeBytes,
+            mtimeMs: res.mtimeMs,
+            untitled: false,
+            wordFormat: res.sourceFormat,
+            textEncoding: res.textEncoding,
+            unsupportedFeatures: res.unsupportedFeatures,
+          });
+          if (!existed) {
+            loadWordIntoHost(tab.id, res.html, res.ast);
+          }
+          setRecent(await window.kaijuan.recent.list());
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          window.kaijuan.log.write(`打开文字文档失败 ${rawPath}: ${msg}`);
+          setToastError(`无法打开文字文档：${msg}`);
+        } finally {
+          setOpeningSheetName(null);
+        }
+        return;
+      }
+
       const mod = resolveModuleForPath(rawPath);
       if (mod === undefined) {
-        setToastError('暂仅支持打开 PDF（.pdf）与表格文档（.xlsx / .csv / .tsv）。');
+        setToastError('暂仅支持打开 PDF（.pdf）、表格（.xlsx / .csv / .tsv）与文字文档（.docx / .md / .txt）。');
         return;
       }
       setToastError(null);
@@ -370,7 +506,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         setToastError(`无法打开文件：${msg}`);
       }
     },
-    [addOrActivateTab, documents, loadWorkbookIntoHost, setActiveTab, setRecent, setToastError],
+    [addOrActivateTab, documents, loadWordIntoHost, loadWorkbookIntoHost, setActiveTab, setRecent, setToastError],
   );
 
   const restoreRecoverySnapshot = useCallback(
@@ -527,6 +663,106 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       const tab = useShellStore.getState().tabs.find((t) => t.id === tabId);
       if (tab === undefined) return false;
       setToastError(null);
+
+      // ─── 文字文档保存路径（任务进程序列化 + 原子覆盖/冲突/占用/未支持对象防误覆盖） ───
+      if (tab.kind === 'word') {
+        let useSaveAs = Boolean(options.saveAs) || Boolean(tab.untitled) || tab.path === '';
+        const format: WordSourceFormat = tab.wordFormat ?? 'docx';
+        const unsupported = tab.unsupportedFeatures ?? [];
+        if (!useSaveAs && unsupported.length > 0) {
+          const choice = await askWordUnsupportedChoice(tab.name, unsupported);
+          if (choice === 'cancel') return false;
+          if (choice === 'save-as') useSaveAs = true;
+        }
+
+        const snap = wordHostRef.current?.snapshotDocument(tab.id);
+        if (snap === undefined) {
+          setToastError('无法读取当前文档内容，请稍后重试。');
+          return false;
+        }
+
+        const ser = await window.kaijuan.jobs.run({
+          kind: 'word-serialize',
+          jobId: `wser-${tab.id}-${Date.now()}`,
+          html: snap.html,
+          baseAst: snap.ast,
+          format,
+          textEncoding: tab.textEncoding,
+        });
+        if (!ser.ok || ser.kind !== 'word-serialize') {
+          setToastError(`保存文字文档失败：${ser.ok ? '序列化结果异常' : ser.error}`);
+          return false;
+        }
+        const bytes = ser.bytes;
+        wordHostRef.current?.updateBaseAst(tab.id, ser.ast);
+
+        const doWordSaveAs = async (): Promise<boolean> => {
+          const defaultPath = tab.untitled || tab.path === '' ? tab.name : tab.path;
+          const res = await window.kaijuan.files.saveAs({
+            bytes,
+            defaultPath,
+            title: '保存文字文档',
+            filters: saveFiltersForWord(format),
+          });
+          if (!res.ok) {
+            if (!('cancelled' in res)) setToastError(`另存为失败：${res.error}`);
+            return false;
+          }
+          markTabSaved(tab.id, {
+            path: res.path,
+            name: res.name,
+            stamp: res.stamp,
+            clearUnsupported: true,
+            wordFormat: wordFormatFromPath(res.path, format),
+          });
+          setRecent(await window.kaijuan.recent.list());
+          setToastSuccess(`已保存到 ${res.name}`);
+          return true;
+        };
+
+        if (useSaveAs) {
+          return doWordSaveAs();
+        }
+
+        const expectedStamp =
+          tab.mtimeMs !== undefined ? { mtimeMs: tab.mtimeMs, size: tab.sizeBytes } : undefined;
+        let res = await window.kaijuan.files.save({
+          path: tab.path,
+          bytes,
+          expectedStamp,
+          force: false,
+        });
+
+        if (!res.ok && res.reason === 'external-conflict') {
+          const choice = await askConflictChoice(tab.name);
+          if (choice === 'cancel') return false;
+          if (choice === 'save-as') return doWordSaveAs();
+          res = await window.kaijuan.files.save({ path: tab.path, bytes, force: true });
+        }
+
+        if (!res.ok && res.reason === 'locked') {
+          const choice = await askLockedChoice(tab.name);
+          if (choice === 'cancel') return false;
+          return doWordSaveAs();
+        }
+
+        if (!res.ok) {
+          const errMsg = 'error' in res ? res.error : res.reason;
+          setToastError(`保存失败：${errMsg}`);
+          return false;
+        }
+
+        markTabSaved(tab.id, {
+          path: res.path,
+          name: res.name,
+          stamp: res.stamp,
+          clearUnsupported: true,
+          wordFormat: wordFormatFromPath(res.path, format),
+        });
+        setRecent(await window.kaijuan.recent.list());
+        setToastSuccess(`已保存「${res.name}」`);
+        return true;
+      }
 
       // ─── 表格保存路径（任务进程序列化 + 原子覆盖/冲突/占用/防误覆盖/CSV 丢样式保护） ───
       if (tab.kind === 'sheets') {
@@ -765,6 +1001,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       askLockedChoice,
       askSheetsUnsupportedChoice,
       askSignatureChoice,
+      askWordUnsupportedChoice,
       documents,
       markTabSaved,
       setRecent,
@@ -796,6 +1033,8 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         if (removed.recoveryDocId !== undefined && removed.recoveryDocId !== removed.id) {
           void window.kaijuan.recovery.remove(removed.recoveryDocId).catch(() => {});
         }
+      } else if (removed.kind === 'word') {
+        wordHostRef.current?.disposeDocument(removed.id);
       } else {
         void documents.close(removed.id).catch(() => {});
         window.kaijuan.files.revoke(removed.token);
@@ -911,7 +1150,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
                 },
                 workbook: snapshot,
               });
-            } else {
+            } else if (tab.kind === 'pdf') {
               const bytes = await documents.download(tab.id, {
                 mode: tab.structuralDirty ? 'rewrite' : 'incremental',
               });
@@ -1023,6 +1262,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
 
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const isSheetActive = activeTab?.kind === 'sheets';
+  const isWordActive = activeTab?.kind === 'word';
   const activeModule =
     activeTab === undefined || activeTab.kind !== 'pdf' ? undefined : resolveModuleForPath(activeTab.path);
   const ActiveDocView = activeModule?.DocumentView;
@@ -1053,9 +1293,10 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         onSelectTab={selectTab}
         onCloseTab={(id) => void requestCloseTab(id)}
         onNewSheet={createNewSheet}
+        onNewWord={createNewWord}
       />
 
-      {activeModule !== undefined && activeTab !== undefined && !isSheetActive && (
+      {activeModule !== undefined && activeTab !== undefined && !isSheetActive && !isWordActive && (
         <Ribbon
           module={activeModule}
           onOpenFile={() => void openDialog()}
@@ -1126,13 +1367,13 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         </div>
       )}
 
-      {/* 大表格后台解析加载提示条 */}
+      {/* 大文件后台解析加载提示条 */}
       {openingSheetName !== null && (
         <div
           data-testid="sheets-loading-banner"
           className="flex shrink-0 items-center gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-1.5 text-xs text-emerald-800"
         >
-          <span>正在解析表格「{openingSheetName}」，请稍候…</span>
+          <span>正在解析文档「{openingSheetName}」，请稍候…</span>
         </div>
       )}
 
@@ -1202,11 +1443,41 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           </Suspense>
         )}
 
-        {!isSheetActive && (
+        {wordMounted && (
+          <Suspense
+            fallback={
+              isWordActive ? (
+                <div className="flex h-full items-center justify-center bg-zinc-100 text-sm text-zinc-500">
+                  正在加载文字编辑器…
+                </div>
+              ) : null
+            }
+          >
+            <LazyWordHost
+              ref={wordHostRef}
+              visible={isWordActive}
+              activeTab={isWordActive ? activeTab : undefined}
+              onReady={flushPendingWords}
+              onEdited={(docId) => markTabEdited(docId)}
+              onOpenFile={() => void openDialog()}
+              onNewWord={createNewWord}
+              onSave={() => {
+                if (activeTab !== undefined) void saveTab(activeTab.id);
+              }}
+              onSaveAs={() => {
+                if (activeTab !== undefined) void saveTab(activeTab.id, { saveAs: true });
+              }}
+              onError={(msg) => setToastError(msg)}
+            />
+          </Suspense>
+        )}
+
+        {!isSheetActive && !isWordActive && (
           activeTab === undefined || ActiveDocView === undefined ? (
             <HomePage
               onOpenDialog={() => void openDialog()}
               onNewSheet={createNewSheet}
+              onNewWord={createNewWord}
               onSheetToPdf={() => void openHomeSheetToPdf()}
               onOpenPath={(p) => void openPath(p)}
               onRemoveRecent={(p) => void window.kaijuan.recent.remove(p).then(setRecent)}
@@ -1225,12 +1496,12 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
 
         {dragOver && (
           <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-blue-500 bg-blue-50/70 text-sm font-medium text-blue-700">
-            松开鼠标以打开 PDF 或表格文档
+            松开鼠标以打开 PDF、表格或文字文档
           </div>
         )}
       </main>
 
-      {!isSheetActive && <StatusBar module={activeModule} />}
+      {!isSheetActive && !isWordActive && <StatusBar module={activeModule} />}
       <AboutDialog />
       <MergeDialog onOpenPath={(p) => void openPath(p)} />
       <ImagesToPdfDialog onOpenPath={(p) => void openPath(p)} />

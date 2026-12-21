@@ -6,6 +6,7 @@
     "src/preload/**/*",
     "src/jobs/**/*",
     "src/sheets-io/**/*",
+    "src/word-io/**/*",
     "src/shared/**/*",
     "tools/**/*",
     "tests/**/*"
