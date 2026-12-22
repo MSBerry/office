@@ -21,6 +21,7 @@ import {
   type SheetPrintDialogMode,
 } from '@renderer/modules/sheets/PrintExportPdfDialog.tsx';
 import type { SheetsHostHandle } from '@renderer/modules/sheets/SheetsHost.tsx';
+import { ExportTextDialog } from '@renderer/modules/word/ExportTextDialog.tsx';
 import type { WordHostHandle } from '@renderer/modules/word/WordHost.tsx';
 import { AboutDialog } from './AboutDialog.tsx';
 import { CompressDialog } from './CompressDialog.tsx';
@@ -107,6 +108,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const history = useHistory();
   const sigFlatten = useCapability(SignatureFlattenToken);
   const markTabEdited = useShellStore((s) => s.markTabEdited);
+  const setTabDirty = useShellStore((s) => s.setTabDirty);
   const stepTabHistory = useShellStore((s) => s.stepTabHistory);
 
   const tabs = useShellStore((s) => s.tabs);
@@ -137,6 +139,11 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     sourceName: string;
     sourcePath: string;
     workbook: UniverWorkbookData;
+  } | null>(null);
+  const [exportWordTextState, setExportWordTextState] = useState<{
+    sourceName: string;
+    sourcePath: string;
+    snapshot: { html: string; ast: KaijuanDocAst };
   } | null>(null);
   const [sheetPrintState, setSheetPrintState] = useState<{
     mode: SheetPrintDialogMode;
@@ -1279,6 +1286,16 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         openSheetPrintDialog(curTabId, 'print');
         return;
       }
+      if (curTab?.kind === 'word') {
+        if (key === 'f') {
+          e.preventDefault();
+          wordHostRef.current?.openFind(false);
+        } else if (key === 'h') {
+          e.preventDefault();
+          wordHostRef.current?.openFind(true);
+        }
+        return;
+      }
       // 表格标签的 Ctrl+Z/Y/F 等交由 Univer 原生处理，避免外壳抢占快捷键
       if (curTab?.kind !== 'pdf') return;
       if (key === 'z' && !isEditableFocus(e.target)) {
@@ -1517,7 +1534,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
               visible={isWordActive}
               activeTab={isWordActive ? activeTab : undefined}
               onReady={flushPendingWords}
-              onEdited={(docId) => markTabEdited(docId)}
+              onDirtyChange={(docId, dirty) => setTabDirty(docId, dirty)}
               onOpenFile={() => void openDialog()}
               onNewWord={createNewWord}
               onSave={() => {
@@ -1525,6 +1542,19 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
               }}
               onSaveAs={() => {
                 if (activeTab !== undefined) void saveTab(activeTab.id, { saveAs: true });
+              }}
+              onExportText={() => {
+                if (activeTab === undefined) return;
+                const snap = wordHostRef.current?.snapshotDocument(activeTab.id);
+                if (snap === undefined) {
+                  setToastError('无法读取当前文档内容，请稍后重试。');
+                  return;
+                }
+                setExportWordTextState({
+                  sourceName: activeTab.name,
+                  sourcePath: activeTab.path,
+                  snapshot: snap,
+                });
               }}
               onError={(msg) => setToastError(msg)}
             />
@@ -1573,6 +1603,15 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         sourcePath={exportCsvState?.sourcePath ?? ''}
         workbook={exportCsvState?.workbook ?? null}
         onClose={() => setExportCsvState(null)}
+        onExported={(_savedPath, savedName) => setToastSuccess(`已导出「${savedName}」`)}
+        onError={(msg) => setToastError(msg)}
+      />
+      <ExportTextDialog
+        open={exportWordTextState !== null}
+        sourceName={exportWordTextState?.sourceName ?? ''}
+        sourcePath={exportWordTextState?.sourcePath ?? ''}
+        snapshot={exportWordTextState?.snapshot ?? null}
+        onClose={() => setExportWordTextState(null)}
         onExported={(_savedPath, savedName) => setToastSuccess(`已导出「${savedName}」`)}
         onError={(msg) => setToastError(msg)}
       />

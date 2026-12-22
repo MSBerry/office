@@ -50,6 +50,7 @@ export interface ShellState {
   removeTab(id: string): TabItem | undefined;
   reorderTabs(fromId: string, toId: string): void;
   markTabEdited(id: string, options?: { structural?: boolean; hardDirty?: boolean }): void;
+  setTabDirty(id: string, dirty: boolean): void;
   stepTabHistory(id: string, direction: 'undo' | 'redo'): void;
   markTabSaved(
     id: string,
@@ -178,6 +179,19 @@ export const useShellStore = create<ShellState>((set, get) => ({
           structuralDirty: (tab.structuralDirty ?? false) || (options?.structural ?? false),
           editDepth: nextDepth,
           savedDepth: nextSaved,
+        };
+      }),
+    })),
+
+  setTabDirty: (id, dirty) =>
+    set((state) => ({
+      tabs: state.tabs.map((tab) => {
+        if (tab.id !== id) return tab;
+        const nextDirty = tab.recoveryDocId !== undefined ? true : dirty;
+        if (Boolean(tab.dirty) === nextDirty) return tab;
+        return {
+          ...tab,
+          dirty: nextDirty,
         };
       }),
     })),
