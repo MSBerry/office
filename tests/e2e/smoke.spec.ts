@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
 import { imagesToPdfBytes } from '../../src/main/images-to-pdf.ts';
-import { writeSheetRecoverySnapshot } from '../../src/main/recovery.ts';
+import { writeSheetRecoverySnapshot, writeWordRecoverySnapshot } from '../../src/main/recovery.ts';
 import { createBlankWorkbookData } from '../../src/shared/sheets.ts';
+import { createBlankWordAst } from '../../src/shared/word.ts';
 import { RES_CONDITIONAL_FORMATTING, RES_DATA_VALIDATION, RES_FILTER, RES_NOTE, xlsxBytesToUniver } from '../../src/sheets-io/index.ts';
 import { docxBytesToAst } from '../../src/word-io/index.ts';
 
@@ -780,6 +781,69 @@ test('W1 三模块外壳：PDF/表格/文字同窗混开、审阅修订防误覆
     await expect(win.getByTestId('recent-list')).not.toContainText('contract.pdf');
   } finally {
     await runMix.cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('W2 文字崩溃恢复（.doc.gz）一键恢复、页眉页脚/首行缩进/中文字号编辑与保存清理', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-w2-e2e-'));
+  const userDataDir = mkdtempSync(join(tmpdir(), 'kaijuan-w2-rec-ud-'));
+  const recTargetDocx = join(workDir, 'recovered-w2.docx');
+  const recDir = join(userDataDir, 'recovery');
+
+  const ast = createBlankWordAst();
+  const snap = writeWordRecoverySnapshot(
+    recDir,
+    {
+      docId: 'word-crash-1',
+      kind: 'word',
+      originalPath: recTargetDocx,
+      name: 'recovered-w2.docx',
+      savedAt: Date.now(),
+      structuralEdit: false,
+      untitled: false,
+      wordFormat: 'docx',
+    },
+    { html: '<p>崩溃前未保存公文正文</p>', ast },
+  );
+
+  const app = await electron.launch({
+    args: ['out/main/index.cjs', `--user-data-dir=${userDataDir}`],
+    env: { ...process.env, KAIJUAN_E2E: '1' },
+  });
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('recovery-banner')).toBeVisible({ timeout: 15_000 });
+    await expect(win.getByTestId('recovery-banner')).toContainText('recovered-w2.docx');
+    await win.getByTestId('recovery-banner').getByRole('button', { name: '恢复' }).click();
+
+    await expect(win.getByTestId('word-workspace')).toBeVisible({ timeout: 20_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toBeVisible();
+    const prose = win.locator('[data-testid="word-workspace"] .kaijuan-word-prose');
+    await expect(prose).toContainText('崩溃前未保存公文正文');
+
+    // 编辑页眉页脚、开启首行缩进并选中文字号小四 (12pt)
+    await win.getByTestId('word-header-input').fill('开卷 W2 页眉');
+    await win.getByTestId('word-footer-input').fill('W2 机密页脚');
+    await prose.click();
+    await win.getByTestId('word-btn-indent').click();
+    await win.getByTestId('word-select-fontsize').selectOption('12pt');
+
+    await win.getByTestId('word-btn-save').click();
+    await expect(win.getByTestId('toast-success')).toContainText('已保存', { timeout: 15_000 });
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+    expect(existsSync(recTargetDocx)).toBe(true);
+    expect(existsSync(snap.backupPath)).toBe(false);
+
+    const reopened = docxBytesToAst(new Uint8Array(readFileSync(recTargetDocx)));
+    expect(reopened.headerText).toBe('开卷 W2 页眉');
+    expect(reopened.footerText).toBe('W2 机密页脚');
+    expect(JSON.stringify(reopened)).toContain('崩溃前未保存公文正文');
+    const p0 = reopened.blocks[0];
+    expect(p0?.kind === 'paragraph' && p0.firstLineIndentPt).toBe(24);
+  } finally {
+    await app.close();
+    rmSync(userDataDir, { recursive: true, force: true });
     rmSync(workDir, { recursive: true, force: true });
   }
 });

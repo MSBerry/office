@@ -258,6 +258,10 @@ export function docxBytesToAst(bytes: Uint8Array): KaijuanDocAst {
       if (node.attributes['w:val'] !== 'none') curRun.underline = true;
     } else if (tag === 'w:strike' && curRun) {
       if (node.attributes['w:val'] !== '0' && node.attributes['w:val'] !== 'false') curRun.strike = true;
+    } else if (tag === 'w:vertAlign' && curRun) {
+      const val = String(node.attributes['w:val'] ?? '');
+      if (val === 'subscript') curRun.sub = true;
+      else if (val === 'superscript') curRun.sup = true;
     } else if (tag === 'w:color' && curRun) {
       const val = String(node.attributes['w:val'] ?? '');
       if (/^[0-9a-fA-F]{6}$/.test(val)) curRun.colorHex = `#${val.toUpperCase()}`;
@@ -346,14 +350,41 @@ export function docxBytesToAst(bytes: Uint8Array): KaijuanDocAst {
       curRow = null;
     } else if (tag === 'w:tbl') {
       if (curTable && curTable.length > 0) {
-        const rows: DocTableCell[][] = curTable.map((rawRow) =>
-          rawRow.map((rc) => ({
-            ...(rc.colspan > 1 ? { colspan: rc.colspan } : {}),
-            ...(rc.fillHex ? { fillHex: rc.fillHex } : {}),
-            paragraphs: rc.paragraphs.length > 0 ? rc.paragraphs : [{ kind: 'paragraph', inlines: [] }],
-          })),
-        );
-        ast.blocks.push({ kind: 'table', rows });
+        // W2 纵向跨行合并（w:vMerge restart/continue）精确还原为 HTML/AST rowspan
+        const activeVMerge = new Map<number, { cell: DocTableCell; colspan: number }>();
+        const rows: DocTableCell[][] = [];
+        for (const rawRow of curTable) {
+          const outRow: DocTableCell[] = [];
+          let colSlot = 0;
+          for (const rc of rawRow) {
+            const cspan = Math.max(1, rc.colspan);
+            if (rc.vMerge === 'continue') {
+              const origin = activeVMerge.get(colSlot);
+              if (origin) {
+                origin.cell.rowspan = (origin.cell.rowspan ?? 1) + 1;
+              }
+              colSlot += cspan;
+              continue;
+            }
+            // 新单元格覆盖该列槽的旧 vMerge 状态
+            for (let k = colSlot; k < colSlot + cspan; k++) activeVMerge.delete(k);
+
+            const docCell: DocTableCell = {
+              ...(cspan > 1 ? { colspan: cspan } : {}),
+              ...(rc.fillHex ? { fillHex: rc.fillHex } : {}),
+              paragraphs: rc.paragraphs.length > 0 ? rc.paragraphs : [{ kind: 'paragraph', inlines: [] }],
+            };
+            if (rc.vMerge === 'restart') {
+              activeVMerge.set(colSlot, { cell: docCell, colspan: cspan });
+            }
+            outRow.push(docCell);
+            colSlot += cspan;
+          }
+          if (outRow.length > 0) rows.push(outRow);
+        }
+        if (rows.length > 0) {
+          ast.blocks.push({ kind: 'table', rows });
+        }
       }
       curTable = null;
     }
@@ -404,6 +435,8 @@ function buildDocxParagraph(block: DocParagraphBlock): Paragraph {
       italics: inl.italic,
       underline: inl.underline ? { type: UnderlineType.SINGLE } : undefined,
       strike: inl.strike,
+      subScript: inl.sub,
+      superScript: inl.sup,
       color: inl.colorHex ? inl.colorHex.replace(/^#/, '') : undefined,
       highlight: hl as 'yellow' | undefined,
       size: inl.fontSizePt ? Math.round(inl.fontSizePt * 2) : undefined,
@@ -441,30 +474,65 @@ export async function astToDocxBytes(ast: KaijuanDocAst): Promise<Uint8Array> {
     if (blk.kind === 'paragraph') {
       children.push(buildDocxParagraph(blk));
     } else if (blk.kind === 'table') {
-      const tableRows = blk.rows.map(
-        (row) =>
-          new TableRow({
-            children: row.map(
-              (cell) =>
-                new TableCell({
-                  columnSpan: cell.colspan,
-                  verticalMerge: cell.rowspan && cell.rowspan > 1 ? VerticalMergeType.RESTART : undefined,
-                  shading: cell.fillHex
-                    ? { type: ShadingType.CLEAR, fill: cell.fillHex.replace(/^#/, ''), color: 'auto' }
-                    : undefined,
-                  borders: {
-                    top: { style: BorderStyle.SINGLE, size: 4, color: 'A1A1AA' },
-                    bottom: { style: BorderStyle.SINGLE, size: 4, color: 'A1A1AA' },
-                    left: { style: BorderStyle.SINGLE, size: 4, color: 'A1A1AA' },
-                    right: { style: BorderStyle.SINGLE, size: 4, color: 'A1A1AA' },
-                  },
-                  children: (cell.paragraphs.length > 0 ? cell.paragraphs : [{ kind: 'paragraph' as const, inlines: [] }]).map(
-                    buildDocxParagraph,
-                  ),
-                }),
-            ),
-          }),
-      );
+      // W2 精确写出纵向跨行合并（RESTART + 后续行按逻辑列槽自动补 CONTINUE 续接单元格）
+      const activeSpan = new Map<number, { remaining: number; colspan: number; fillHex?: string }>();
+      const cellBorders = {
+        top: { style: BorderStyle.SINGLE, size: 4, color: 'A1A1AA' },
+        bottom: { style: BorderStyle.SINGLE, size: 4, color: 'A1A1AA' },
+        left: { style: BorderStyle.SINGLE, size: 4, color: 'A1A1AA' },
+        right: { style: BorderStyle.SINGLE, size: 4, color: 'A1A1AA' },
+      };
+
+      const tableRows: TableRow[] = [];
+      for (const row of blk.rows) {
+        const outCells: TableCell[] = [];
+        let colSlot = 0;
+
+        const flushPendingContinues = (): void => {
+          while (activeSpan.has(colSlot)) {
+            const sp = activeSpan.get(colSlot)!;
+            outCells.push(
+              new TableCell({
+                columnSpan: sp.colspan > 1 ? sp.colspan : undefined,
+                verticalMerge: VerticalMergeType.CONTINUE,
+                shading: sp.fillHex
+                  ? { type: ShadingType.CLEAR, fill: sp.fillHex.replace(/^#/, ''), color: 'auto' }
+                  : undefined,
+                borders: cellBorders,
+                children: [new Paragraph('')],
+              }),
+            );
+            sp.remaining -= 1;
+            if (sp.remaining <= 0) activeSpan.delete(colSlot);
+            colSlot += sp.colspan;
+          }
+        };
+
+        for (const cell of row) {
+          flushPendingContinues();
+          const cspan = Math.max(1, cell.colspan ?? 1);
+          const rspan = Math.max(1, cell.rowspan ?? 1);
+          outCells.push(
+            new TableCell({
+              columnSpan: cspan > 1 ? cspan : undefined,
+              verticalMerge: rspan > 1 ? VerticalMergeType.RESTART : undefined,
+              shading: cell.fillHex
+                ? { type: ShadingType.CLEAR, fill: cell.fillHex.replace(/^#/, ''), color: 'auto' }
+                : undefined,
+              borders: cellBorders,
+              children: (cell.paragraphs.length > 0 ? cell.paragraphs : [{ kind: 'paragraph' as const, inlines: [] }]).map(
+                buildDocxParagraph,
+              ),
+            }),
+          );
+          if (rspan > 1) {
+            activeSpan.set(colSlot, { remaining: rspan - 1, colspan: cspan, fillHex: cell.fillHex });
+          }
+          colSlot += cspan;
+        }
+        flushPendingContinues();
+        tableRows.push(new TableRow({ children: outCells }));
+      }
       children.push(
         new Table({
           width: { size: 100, type: WidthType.PERCENTAGE },

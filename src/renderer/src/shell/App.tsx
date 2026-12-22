@@ -512,6 +512,34 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
   const restoreRecoverySnapshot = useCallback(
     async (snap: RecoverySnapshot): Promise<void> => {
       try {
+        if (snap.kind === 'word') {
+          const restored = await window.kaijuan.recovery.restoreWord(snap.backupPath, snap.originalPath);
+          const docId = `word-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const { existed, tab } = addOrActivateTab({
+            id: docId,
+            kind: 'word',
+            path: snap.originalPath,
+            name: snap.name,
+            url: '',
+            token: '',
+            sizeBytes: restored.sizeBytes,
+            mtimeMs: restored.mtimeMs,
+            untitled: snap.untitled ?? snap.originalPath === '',
+            wordFormat: snap.wordFormat ?? 'docx',
+            textEncoding: snap.textEncoding,
+            dirty: true,
+            editDepth: 1,
+            savedDepth: -1,
+            recoveryDocId: snap.docId,
+          });
+          if (!existed) {
+            loadWordIntoHost(tab.id, restored.html, restored.ast);
+          }
+          removeRecoveryItem(snap.docId);
+          setToastSuccess(`已恢复文字文档「${snap.name}」，请确认内容后按 Ctrl+S 保存。`);
+          return;
+        }
+
         if (snap.kind === 'sheets') {
           const restored = await window.kaijuan.recovery.restoreSheet(snap.backupPath, snap.originalPath);
           const unitId = `sheet-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -572,7 +600,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         setToastError(`恢复副本失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [addOrActivateTab, documents, loadWorkbookIntoHost, removeRecoveryItem, setToastError, setToastSuccess],
+    [addOrActivateTab, documents, loadWordIntoHost, loadWorkbookIntoHost, removeRecoveryItem, setToastError, setToastSuccess],
   );
 
   const discardRecoverySnapshot = useCallback(
@@ -696,6 +724,13 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         const bytes = ser.bytes;
         wordHostRef.current?.updateBaseAst(tab.id, ser.ast);
 
+        const cleanupWordRecovery = async (): Promise<void> => {
+          await window.kaijuan.recovery.remove(tab.id).catch(() => {});
+          if (tab.recoveryDocId !== undefined && tab.recoveryDocId !== tab.id) {
+            await window.kaijuan.recovery.remove(tab.recoveryDocId).catch(() => {});
+          }
+        };
+
         const doWordSaveAs = async (): Promise<boolean> => {
           const defaultPath = tab.untitled || tab.path === '' ? tab.name : tab.path;
           const res = await window.kaijuan.files.saveAs({
@@ -715,6 +750,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
             clearUnsupported: true,
             wordFormat: wordFormatFromPath(res.path, format),
           });
+          await cleanupWordRecovery();
           setRecent(await window.kaijuan.recent.list());
           setToastSuccess(`已保存到 ${res.name}`);
           return true;
@@ -759,6 +795,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
           clearUnsupported: true,
           wordFormat: wordFormatFromPath(res.path, format),
         });
+        await cleanupWordRecovery();
         setRecent(await window.kaijuan.recent.list());
         setToastSuccess(`已保存「${res.name}」`);
         return true;
@@ -1035,6 +1072,10 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         }
       } else if (removed.kind === 'word') {
         wordHostRef.current?.disposeDocument(removed.id);
+        void window.kaijuan.recovery.remove(removed.id).catch(() => {});
+        if (removed.recoveryDocId !== undefined && removed.recoveryDocId !== removed.id) {
+          void window.kaijuan.recovery.remove(removed.recoveryDocId).catch(() => {});
+        }
       } else {
         void documents.close(removed.id).catch(() => {});
         window.kaijuan.files.revoke(removed.token);
@@ -1149,6 +1190,24 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
                   csvEncoding: tab.csvEncoding,
                 },
                 workbook: snapshot,
+              });
+            } else if (tab.kind === 'word') {
+              const snap = wordHostRef.current?.snapshotDocument(tab.id);
+              if (snap === undefined) continue;
+              await window.kaijuan.recovery.saveWord({
+                meta: {
+                  docId: tab.id,
+                  kind: 'word',
+                  originalPath: tab.path,
+                  name: tab.name,
+                  savedAt: Date.now(),
+                  structuralEdit: false,
+                  untitled: tab.untitled,
+                  wordFormat: tab.wordFormat,
+                  textEncoding: tab.textEncoding,
+                },
+                html: snap.html,
+                ast: snap.ast,
               });
             } else if (tab.kind === 'pdf') {
               const bytes = await documents.download(tab.id, {

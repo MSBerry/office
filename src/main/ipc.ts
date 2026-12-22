@@ -14,8 +14,10 @@ import type {
   RecentItem,
   RecoverySaveRequest,
   RecoverySaveSheetRequest,
+  RecoverySaveWordRequest,
   RecoverySnapshot,
   RestoredSheetSnapshot,
+  RestoredWordSnapshot,
   SaveAsRequest,
   SaveAsResult,
   SaveFileRequest,
@@ -37,9 +39,11 @@ import { addRecent, removeRecent } from './recent.ts';
 import {
   listRecoverySnapshots,
   readSheetRecoveryWorkbook,
+  readWordRecoveryPayload,
   removeRecoverySnapshot,
   writeRecoverySnapshot,
   writeSheetRecoverySnapshot,
+  writeWordRecoverySnapshot,
 } from './recovery.ts';
 import { deleteSignature, listSignatures, saveSignature } from './signatures.ts';
 import * as store from './store.ts';
@@ -421,6 +425,11 @@ export function registerIpc(deps: IpcDeps): void {
     return writeSheetRecoverySnapshot(recoveryDir(), req.meta, req.workbook);
   });
 
+  ipcMain.handle(CH.recoverySaveWord, (_e, raw: unknown): RecoverySnapshot => {
+    const req = raw as RecoverySaveWordRequest;
+    return writeWordRecoverySnapshot(recoveryDir(), req.meta, { html: req.html, ast: req.ast });
+  });
+
   ipcMain.handle(CH.recoveryRemove, (_e, docId: unknown): void => {
     if (typeof docId === 'string' && docId !== '') {
       removeRecoverySnapshot(recoveryDir(), docId);
@@ -440,6 +449,24 @@ export function registerIpc(deps: IpcDeps): void {
       const origStamp = originalPath !== '' ? readFileStamp(originalPath) : undefined;
       return {
         workbook,
+        sizeBytes: origStamp?.size ?? statSync(realBackup).size,
+        mtimeMs: origStamp?.mtimeMs,
+      };
+    },
+  );
+
+  ipcMain.handle(
+    CH.recoveryRestoreWord,
+    (_e, backupPath: unknown, originalPath: unknown): RestoredWordSnapshot => {
+      if (typeof backupPath !== 'string' || typeof originalPath !== 'string') {
+        throw new Error('恢复文字副本需要副本路径与原路径');
+      }
+      const realBackup = realpathSync.native(backupPath);
+      const payload = readWordRecoveryPayload(realBackup);
+      const origStamp = originalPath !== '' ? readFileStamp(originalPath) : undefined;
+      return {
+        html: payload.html,
+        ast: payload.ast,
         sizeBytes: origStamp?.size ?? statSync(realBackup).size,
         mtimeMs: origStamp?.mtimeMs,
       };

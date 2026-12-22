@@ -4,11 +4,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { CsvEncoding, SheetSourceFormat, UniverWorkbookData } from '../shared/sheets.ts';
+import type { KaijuanDocAst, WordSourceFormat, WordTextEncoding } from '../shared/word.ts';
 import { atomicWriteFile } from './atomic-write.ts';
 
 export interface RecoveryMeta {
   docId: string;
-  kind?: 'pdf' | 'sheets';
+  kind?: 'pdf' | 'sheets' | 'word';
   originalPath: string;
   name: string;
   savedAt: number;
@@ -16,6 +17,13 @@ export interface RecoveryMeta {
   untitled?: boolean;
   sourceFormat?: SheetSourceFormat;
   csvEncoding?: CsvEncoding;
+  wordFormat?: WordSourceFormat;
+  textEncoding?: WordTextEncoding;
+}
+
+export interface WordRecoveryPayload {
+  html: string;
+  ast: KaijuanDocAst;
 }
 
 export interface RecoverySnapshot extends RecoveryMeta {
@@ -71,9 +79,35 @@ export function readSheetRecoveryWorkbook(backupPath: string): UniverWorkbookDat
   return JSON.parse(jsonText) as UniverWorkbookData;
 }
 
+export function writeWordRecoverySnapshot(
+  recoveryDir: string,
+  meta: RecoveryMeta,
+  payload: WordRecoveryPayload,
+): RecoverySnapshot {
+  mkdirSync(recoveryDir, { recursive: true });
+  const id = safeId(meta.docId);
+  const normalizedMeta: RecoveryMeta = { ...meta, kind: 'word' };
+  const backupPath = join(recoveryDir, `${id}.doc.gz`);
+  const metaPath = join(recoveryDir, `${id}.json`);
+  const compressed = gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const gzRes = atomicWriteFile(backupPath, new Uint8Array(compressed), { force: true });
+  if (!gzRes.ok) throw new Error(`写入文字恢复副本失败：${gzRes.reason}`);
+  const metaRes = atomicWriteFile(metaPath, Buffer.from(JSON.stringify(normalizedMeta, null, 2), 'utf8'), {
+    force: true,
+  });
+  if (!metaRes.ok) throw new Error(`写入文字恢复元数据失败：${metaRes.reason}`);
+  return { ...normalizedMeta, backupPath };
+}
+
+export function readWordRecoveryPayload(backupPath: string): WordRecoveryPayload {
+  const compressed = readFileSync(backupPath);
+  const jsonText = gunzipSync(compressed).toString('utf8');
+  return JSON.parse(jsonText) as WordRecoveryPayload;
+}
+
 export function removeRecoverySnapshot(recoveryDir: string, docId: string): void {
   const id = safeId(docId);
-  for (const ext of ['.pdf', '.sheet.gz', '.json']) {
+  for (const ext of ['.pdf', '.sheet.gz', '.doc.gz', '.json']) {
     const p = join(recoveryDir, `${id}${ext}`);
     if (existsSync(p)) {
       try {
@@ -95,8 +129,11 @@ export function listRecoverySnapshots(recoveryDir: string): RecoverySnapshot[] {
     try {
       const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as RecoveryMeta;
       if (typeof meta.docId !== 'string' || typeof meta.originalPath !== 'string') continue;
-      const kind = meta.kind === 'sheets' ? 'sheets' : 'pdf';
-      const backupPath = join(recoveryDir, kind === 'sheets' ? `${id}.sheet.gz` : `${id}.pdf`);
+      const kind = meta.kind === 'sheets' ? 'sheets' : meta.kind === 'word' ? 'word' : 'pdf';
+      const backupPath = join(
+        recoveryDir,
+        kind === 'sheets' ? `${id}.sheet.gz` : kind === 'word' ? `${id}.doc.gz` : `${id}.pdf`,
+      );
       if (!existsSync(backupPath)) continue;
       results.push({ ...meta, kind, backupPath });
     } catch {
