@@ -4,12 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createBlankWorkbookData } from '../shared/sheets.ts';
+import { createBlankWordAst } from '../shared/word.ts';
 import {
   listRecoverySnapshots,
   readSheetRecoveryWorkbook,
+  readWordRecoveryPayload,
   removeRecoverySnapshot,
   writeRecoverySnapshot,
   writeSheetRecoverySnapshot,
+  writeWordRecoverySnapshot,
 } from './recovery.ts';
 
 function tmpDir(): string {
@@ -77,6 +80,37 @@ describe('崩溃恢复副本', () => {
     expect(restored.sheets.sheet_0?.cellData[0]?.[1]?.v).toBe(98000);
 
     removeRecoverySnapshot(dir, 'sheet-rec-1');
+    expect(existsSync(snap.backupPath)).toBe(false);
+    expect(listRecoverySnapshots(dir)).toEqual([]);
+  });
+
+  it('支持文字文档 gzip 恢复副本（.doc.gz）写入、列出、还原与成对清理', () => {
+    const dir = tmpDir();
+    const ast = createBlankWordAst();
+    ast.headerText = '恢复页眉';
+    const snap = writeWordRecoverySnapshot(
+      dir,
+      {
+        docId: 'word-rec-1',
+        kind: 'word',
+        originalPath: 'C:\\报告.docx',
+        name: '报告.docx',
+        savedAt: 600,
+        structuralEdit: false,
+        wordFormat: 'docx',
+      },
+      { html: '<p>未保存文字内容</p>', ast },
+    );
+
+    expect(snap.backupPath.endsWith('.doc.gz')).toBe(true);
+    const list = listRecoverySnapshots(dir);
+    expect(list).toHaveLength(1);
+    expect(list[0]?.kind).toBe('word');
+    const restored = readWordRecoveryPayload(list[0]!.backupPath);
+    expect(restored.html).toBe('<p>未保存文字内容</p>');
+    expect(restored.ast.headerText).toBe('恢复页眉');
+
+    removeRecoverySnapshot(dir, 'word-rec-1');
     expect(existsSync(snap.backupPath)).toBe(false);
     expect(listRecoverySnapshots(dir)).toEqual([]);
   });

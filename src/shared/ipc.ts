@@ -1,6 +1,7 @@
 // 主进程与渲染进程之间的全部约定。通道名只在这里出现，别在各处写字面量。
 import type { JobProgress, JobRequest, JobResult } from './jobs.ts';
 import type { CsvEncoding, SheetPrintOptions, SheetSourceFormat, UniverWorkbookData } from './sheets.ts';
+import type { KaijuanDocAst, WordSourceFormat, WordTextEncoding } from './word.ts';
 import type { PageNumberOptions, WatermarkOptions } from './watermark-layout.ts';
 
 export type { PageNumberOptions, WatermarkOptions };
@@ -57,10 +58,12 @@ export const CH = {
   jobsProgress: 'jobs:progress',
   recoverySave: 'recovery:save',
   recoverySaveSheet: 'recovery:saveSheet',
+  recoverySaveWord: 'recovery:saveWord',
   recoveryRemove: 'recovery:remove',
   recoveryList: 'recovery:list',
   recoveryAuthorize: 'recovery:authorize',
   recoveryRestoreSheet: 'recovery:restoreSheet',
+  recoveryRestoreWord: 'recovery:restoreWord',
   openFile: 'open-file',
 } as const;
 
@@ -135,7 +138,7 @@ export type SaveAsResult =
 
 export interface RecoveryMeta {
   docId: string;
-  kind?: 'pdf' | 'sheets';
+  kind?: 'pdf' | 'sheets' | 'word';
   originalPath: string;
   name: string;
   savedAt: number;
@@ -143,6 +146,8 @@ export interface RecoveryMeta {
   untitled?: boolean;
   sourceFormat?: SheetSourceFormat;
   csvEncoding?: CsvEncoding;
+  wordFormat?: WordSourceFormat;
+  textEncoding?: WordTextEncoding;
 }
 
 export interface RecoverySnapshot extends RecoveryMeta {
@@ -161,6 +166,19 @@ export interface RecoverySaveSheetRequest {
 
 export interface RestoredSheetSnapshot {
   workbook: UniverWorkbookData;
+  sizeBytes: number;
+  mtimeMs?: number;
+}
+
+export interface RecoverySaveWordRequest {
+  meta: RecoveryMeta;
+  html: string;
+  ast: KaijuanDocAst;
+}
+
+export interface RestoredWordSnapshot {
+  html: string;
+  ast: KaijuanDocAst;
   sizeBytes: number;
   mtimeMs?: number;
 }
@@ -283,10 +301,12 @@ export interface KaijuanApi {
   recovery: {
     save(request: RecoverySaveRequest): Promise<RecoverySnapshot>;
     saveSheet(request: RecoverySaveSheetRequest): Promise<RecoverySnapshot>;
+    saveWord(request: RecoverySaveWordRequest): Promise<RecoverySnapshot>;
     remove(docId: string): Promise<void>;
     list(): Promise<RecoverySnapshot[]>;
     authorize(backupPath: string, originalPath: string): Promise<AuthorizedFile>;
     restoreSheet(backupPath: string, originalPath: string): Promise<RestoredSheetSnapshot>;
+    restoreWord(backupPath: string, originalPath: string): Promise<RestoredWordSnapshot>;
   };
   onOpenFile(cb: (path: string) => void): () => void;
 }

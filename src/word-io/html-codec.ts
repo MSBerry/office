@@ -45,6 +45,8 @@ function renderInlineToHtml(inl: DocInline): string {
   if (inl.highlight) html = `<mark data-color="${escHtml(inl.highlight)}" style="background-color: ${escHtml(inl.highlight)}">${html}</mark>`;
   if (inl.underline) html = `<u>${html}</u>`;
   if (inl.strike) html = `<s>${html}</s>`;
+  if (inl.sub) html = `<sub>${html}</sub>`;
+  if (inl.sup) html = `<sup>${html}</sup>`;
   if (inl.italic) html = `<em>${html}</em>`;
   if (inl.bold) html = `<strong>${html}</strong>`;
   if (inl.linkUrl) html = `<a href="${escHtml(inl.linkUrl)}" target="_blank" rel="noopener noreferrer">${html}</a>`;
@@ -119,6 +121,8 @@ interface StyleFrame {
   italic?: boolean;
   underline?: boolean;
   strike?: boolean;
+  sub?: boolean;
+  sup?: boolean;
   colorHex?: string;
   highlight?: string;
   fontFamily?: string;
@@ -234,6 +238,8 @@ export function editorHtmlToAst(html: string, baseAst?: KaijuanDocAst): KaijuanD
         ...(st.italic ? { italic: true } : {}),
         ...(st.underline ? { underline: true } : {}),
         ...(st.strike ? { strike: true } : {}),
+        ...(st.sub ? { sub: true } : {}),
+        ...(st.sup ? { sup: true } : {}),
         ...(st.colorHex ? { colorHex: st.colorHex } : {}),
         ...(st.highlight ? { highlight: st.highlight } : {}),
         ...(st.fontFamily ? { fontFamily: st.fontFamily } : {}),
@@ -272,7 +278,9 @@ export function editorHtmlToAst(html: string, baseAst?: KaijuanDocAst): KaijuanD
           ast.blocks.push({ kind: 'table', rows: curTable });
         }
         curTable = null;
-      } else if (['strong', 'b', 'em', 'i', 'u', 's', 'del', 'strike', 'mark', 'span', 'a', 'code'].includes(tag)) {
+      } else if (
+        ['strong', 'b', 'em', 'i', 'u', 's', 'del', 'strike', 'sub', 'sup', 'mark', 'span', 'a', 'code'].includes(tag)
+      ) {
         if (styleStack.length > 1) styleStack.pop();
       }
       continue;
@@ -338,13 +346,17 @@ export function editorHtmlToAst(html: string, baseAst?: KaijuanDocAst): KaijuanD
           heightPx: Math.max(16, Number(attrs.height ?? 140) || 140),
         });
       }
-    } else if (['strong', 'b', 'em', 'i', 'u', 's', 'del', 'strike', 'mark', 'span', 'a', 'code'].includes(tag)) {
+    } else if (
+      ['strong', 'b', 'em', 'i', 'u', 's', 'del', 'strike', 'sub', 'sup', 'mark', 'span', 'a', 'code'].includes(tag)
+    ) {
       if (!isSelfClosing) {
         const next: StyleFrame = { ...currentStyle() };
         if (tag === 'strong' || tag === 'b') next.bold = true;
         if (tag === 'em' || tag === 'i') next.italic = true;
         if (tag === 'u') next.underline = true;
         if (tag === 's' || tag === 'del' || tag === 'strike') next.strike = true;
+        if (tag === 'sub') next.sub = true;
+        if (tag === 'sup') next.sup = true;
         if (tag === 'code') next.fontFamily = 'Consolas';
         if (tag === 'a' && attrs.href) next.linkUrl = attrs.href;
         if (tag === 'mark') next.highlight = attrs['data-color'] ?? css['background-color'] ?? 'yellow';

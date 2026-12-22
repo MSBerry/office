@@ -14,8 +14,10 @@ import type {
   RecentItem,
   RecoverySaveRequest,
   RecoverySaveSheetRequest,
+  RecoverySaveWordRequest,
   RecoverySnapshot,
   RestoredSheetSnapshot,
+  RestoredWordSnapshot,
   SaveAsRequest,
   SaveAsResult,
   SaveFileRequest,
@@ -121,12 +123,16 @@ const api: KaijuanApi = {
     save: (request: RecoverySaveRequest) => ipcRenderer.invoke(CH.recoverySave, request) as Promise<RecoverySnapshot>,
     saveSheet: (request: RecoverySaveSheetRequest) =>
       ipcRenderer.invoke(CH.recoverySaveSheet, request) as Promise<RecoverySnapshot>,
+    saveWord: (request: RecoverySaveWordRequest) =>
+      ipcRenderer.invoke(CH.recoverySaveWord, request) as Promise<RecoverySnapshot>,
     remove: (docId: string) => ipcRenderer.invoke(CH.recoveryRemove, docId) as Promise<void>,
     list: () => ipcRenderer.invoke(CH.recoveryList) as Promise<RecoverySnapshot[]>,
     authorize: (backupPath: string, originalPath: string) =>
       ipcRenderer.invoke(CH.recoveryAuthorize, backupPath, originalPath) as Promise<AuthorizedFile>,
     restoreSheet: (backupPath: string, originalPath: string) =>
       ipcRenderer.invoke(CH.recoveryRestoreSheet, backupPath, originalPath) as Promise<RestoredSheetSnapshot>,
+    restoreWord: (backupPath: string, originalPath: string) =>
+      ipcRenderer.invoke(CH.recoveryRestoreWord, backupPath, originalPath) as Promise<RestoredWordSnapshot>,
   },
   onOpenFile: (cb) => subscribe<string>(CH.openFile, cb),
 };

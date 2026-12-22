@@ -1,9 +1,8 @@
 /**
- * 第三期文字文档宿主（W1 生产骨架）：
- * - 基于 W0 实测胜出的 Tiptap + ProseMirror 3.35.3（MIT），按需懒加载，不拖慢纯 PDF / 表格会话；
- * - 每个打开的文字标签持有独立编辑器实例（切标签隐藏不销毁，0ms 切换且各自保留独立撤销历史）；
- * - 初始内容于 useEditor 创建时直接注入，避免 Ctrl+Z 误撤销刚打开的原文；
- * - 开启 Image.configure({ allowBase64: true }) 以原生呈现 .docx 内嵌图片。
+ * 第三期文字文档宿主（W1 + W2 高保真增强）：
+ * - 基于 Tiptap + ProseMirror 3.35.3（MIT），按需懒加载、每文档独立实例与撤销栈；
+ * - W2 新增：16 档中文字号、行距、首行缩进 2 字符、上下标、超链接弹窗、页眉/页脚实时编辑、
+ *   以及表格上下文工具条（插删行列、合并/拆分单元格、单元格底纹着色）。
  */
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
@@ -11,11 +10,19 @@ import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
 import { Color, FontFamily, TextStyle } from '@tiptap/extension-text-style';
 import Highlight from '@tiptap/extension-highlight';
-import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table';
+import { Table, TableRow } from '@tiptap/extension-table';
 import Image from '@tiptap/extension-image';
 import { CharacterCount } from '@tiptap/extensions';
-import type { KaijuanDocAst } from '@shared/word.ts';
+import { CHINESE_FONT_SIZE_PT, type KaijuanDocAst } from '@shared/word.ts';
 import type { TabItem } from '@renderer/shell/tabs.ts';
+import {
+  FontSize,
+  ParagraphLayout,
+  ShadedTableCell,
+  ShadedTableHeader,
+  SubscriptMark,
+  SuperscriptMark,
+} from './extensions.ts';
 import './word.css';
 
 export interface WordDocumentEntry {
@@ -53,6 +60,22 @@ const FONT_FAMILIES = [
   { label: 'Consolas', value: 'Consolas' },
 ];
 
+const LINE_HEIGHTS = [
+  { label: '默认行距', value: '' },
+  { label: '单倍 (1.0)', value: '1' },
+  { label: '1.15 倍', value: '1.15' },
+  { label: '1.5 倍', value: '1.5' },
+  { label: '2.0 倍', value: '2' },
+];
+
+const CELL_SHADING_SWATCHES = [
+  { label: '清除底纹', value: null, swatch: '#FFFFFF' },
+  { label: '浅蓝表头', value: '#D9E1F2', swatch: '#D9E1F2' },
+  { label: '浅灰底纹', value: '#F4F4F5', swatch: '#F4F4F5' },
+  { label: '浅黄提示', value: '#FEF9C3', swatch: '#FEF9C3' },
+  { label: '深蓝标题', value: '#1F4E79', swatch: '#1F4E79' },
+];
+
 function bytesToBase64(bytes: Uint8Array): string {
   let bin = '';
   const chunk = 0x8000;
@@ -74,6 +97,7 @@ interface SingleWordEditorProps {
   active: boolean;
   onRegisterEditor(docId: string, editor: Editor | null): void;
   onEdited(docId: string): void;
+  onHeaderFooterChange(docId: string, field: 'headerText' | 'footerText', value: string): void;
   onStatsChange(docId: string, chars: number): void;
 }
 
@@ -82,8 +106,11 @@ function SingleWordEditor({
   active,
   onRegisterEditor,
   onEdited,
+  onHeaderFooterChange,
   onStatsChange,
 }: SingleWordEditorProps): React.JSX.Element {
+  const [headerText, setHeaderText] = useState(entry.baseAst.headerText ?? '');
+  const [footerText, setFooterText] = useState(entry.baseAst.footerText ?? '');
   const editedRef = useRef(onEdited);
   const statsRef = useRef(onStatsChange);
   editedRef.current = onEdited;
@@ -94,20 +121,24 @@ function SingleWordEditor({
       StarterKit,
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       TextStyle,
+      FontSize,
+      ParagraphLayout,
+      SubscriptMark,
+      SuperscriptMark,
       Color,
       FontFamily,
       Highlight.configure({ multicolor: true }),
       Table.configure({ resizable: true }),
       TableRow,
-      TableHeader,
-      TableCell,
+      ShadedTableHeader,
+      ShadedTableCell,
       Image.configure({ allowBase64: true }),
       CharacterCount,
     ],
     content: entry.initialHtml,
     editorProps: {
       attributes: {
-        class: 'kaijuan-word-prose min-h-[960px]',
+        class: 'kaijuan-word-prose min-h-[920px]',
         spellcheck: 'false',
       },
     },
@@ -132,18 +163,38 @@ function SingleWordEditor({
       data-testid={`word-doc-pane-${entry.docId}`}
       className={active ? 'h-full overflow-auto bg-zinc-100 px-6 py-6' : 'hidden'}
     >
-      <div className="mx-auto w-full max-w-[820px] rounded border border-zinc-200 bg-white px-14 py-12 shadow-sm">
-        {entry.baseAst.headerText && (
-          <div className="mb-4 border-b border-zinc-200 pb-1.5 text-right text-xs text-zinc-400 select-none">
-            {entry.baseAst.headerText}
-          </div>
-        )}
+      <div className="mx-auto w-full max-w-[820px] rounded border border-zinc-200 bg-white px-14 py-10 shadow-sm">
+        {/* 可编辑页眉 */}
+        <input
+          type="text"
+          data-testid="word-header-input"
+          aria-label="页眉"
+          value={headerText}
+          placeholder="点击输入页眉（留空则不显示）"
+          onChange={(e) => {
+            const val = e.target.value;
+            setHeaderText(val);
+            onHeaderFooterChange(entry.docId, 'headerText', val);
+          }}
+          className="mb-5 w-full border-b border-dashed border-zinc-200 bg-transparent pb-1.5 text-right text-xs text-zinc-500 placeholder:text-zinc-300 focus:border-blue-400 focus:text-zinc-700 focus:outline-none"
+        />
+
         <EditorContent editor={editor} />
-        {entry.baseAst.footerText && (
-          <div className="mt-8 border-t border-zinc-200 pt-2 text-center text-xs text-zinc-400 select-none">
-            {entry.baseAst.footerText}
-          </div>
-        )}
+
+        {/* 可编辑页脚 */}
+        <input
+          type="text"
+          data-testid="word-footer-input"
+          aria-label="页脚"
+          value={footerText}
+          placeholder="点击输入页脚（留空则不显示）"
+          onChange={(e) => {
+            const val = e.target.value;
+            setFooterText(val);
+            onHeaderFooterChange(entry.docId, 'footerText', val);
+          }}
+          className="mt-8 w-full border-t border-dashed border-zinc-200 bg-transparent pt-2 text-center text-xs text-zinc-500 placeholder:text-zinc-300 focus:border-blue-400 focus:text-zinc-700 focus:outline-none"
+        />
       </div>
     </div>
   );
@@ -156,12 +207,15 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
   const [entries, setEntries] = useState<WordDocumentEntry[]>([]);
   const [charCounts, setCharCounts] = useState<Record<string, number>>({});
   const [dismissedWarningFor, setDismissedWarningFor] = useState<string | null>(null);
+  const [linkDialog, setLinkDialog] = useState<{ open: boolean; url: string }>({ open: false, url: '' });
   const [, setToolbarTick] = useState(0);
 
   const editorsMapRef = useRef<Map<string, Editor>>(new Map());
   const astMapRef = useRef<Map<string, KaijuanDocAst>>(new Map());
   const onReadyRef = useRef(onReady);
+  const onEditedRef = useRef(onEdited);
   onReadyRef.current = onReady;
+  onEditedRef.current = onEdited;
 
   useEffect(() => {
     onReadyRef.current();
@@ -174,6 +228,17 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
 
   const handleStatsChange = useRef((docId: string, chars: number) => {
     setCharCounts((prev) => (prev[docId] === chars ? prev : { ...prev, [docId]: chars }));
+  }).current;
+
+  const handleHeaderFooterChange = useRef((docId: string, field: 'headerText' | 'footerText', value: string) => {
+    const cur = astMapRef.current.get(docId);
+    if (!cur) return;
+    const trimmed = value.trim();
+    const next: KaijuanDocAst = { ...cur };
+    if (trimmed === '') delete next[field];
+    else next[field] = trimmed;
+    astMapRef.current.set(docId, next);
+    onEditedRef.current(docId);
   }).current;
 
   useImperativeHandle(
@@ -212,7 +277,6 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
   const activeEditor = activeTab ? editorsMapRef.current.get(activeTab.id) : undefined;
   const activeChars = activeTab ? (charCounts[activeTab.id] ?? 0) : 0;
 
-  // 选区或格式变动时刷新工具栏高亮状态
   useEffect(() => {
     if (!activeEditor) return;
     const bump = (): void => setToolbarTick((n) => n + 1);
@@ -238,6 +302,23 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
     }
   };
 
+  const openLinkDialog = (): void => {
+    if (!activeEditor) return;
+    const prevHref = (activeEditor.getAttributes('link').href as string | undefined) ?? 'https://';
+    setLinkDialog({ open: true, url: prevHref });
+  };
+
+  const applyLink = (): void => {
+    if (!activeEditor) return;
+    const url = linkDialog.url.trim();
+    if (url === '' || url === 'https://') {
+      activeEditor.chain().focus().unsetLink().run();
+    } else {
+      activeEditor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+    }
+    setLinkDialog({ open: false, url: '' });
+  };
+
   const unsupported = activeTab?.unsupportedFeatures ?? [];
   const showUnsupportedBanner =
     visible && activeTab !== undefined && unsupported.length > 0 && dismissedWarningFor !== activeTab.id;
@@ -257,6 +338,14 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
       : activeEditor?.isActive('heading', { level: 3 })
         ? 'h3'
         : 'p';
+
+  const currentFontSize = (activeEditor?.getAttributes('textStyle').fontSize as string) ?? '';
+  const currentBlockAttrs = activeEditor?.isActive('heading')
+    ? activeEditor.getAttributes('heading')
+    : activeEditor?.getAttributes('paragraph');
+  const currentLineHeight = (currentBlockAttrs?.lineHeight as string) ?? '';
+  const isIndented = Boolean(currentBlockAttrs?.textIndent);
+  const inTable = Boolean(activeEditor?.isActive('table'));
 
   const btnCls = (active?: boolean): string =>
     `rounded px-2 py-1 text-xs transition-colors ${
@@ -329,7 +418,7 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         </span>
       </div>
 
-      {/* 顶栏 2：富文本排版工具条 */}
+      {/* 顶栏 2：富文本排版工具条（W2 补全中文字号、行距、首行缩进、上下标、超链接） */}
       <div className="flex flex-wrap items-center gap-1 border-b border-zinc-200 bg-white px-3 py-1.5 text-xs select-none">
         <select
           aria-label="段落层级"
@@ -342,7 +431,7 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
             else if (v === 'h2') activeEditor.chain().focus().toggleHeading({ level: 2 }).run();
             else if (v === 'h3') activeEditor.chain().focus().toggleHeading({ level: 3 }).run();
           }}
-          className="rounded border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-800"
+          className="rounded border border-zinc-300 bg-white px-1.5 py-1 text-xs text-zinc-800"
         >
           <option value="p">正文</option>
           <option value="h1">标题 1</option>
@@ -359,7 +448,7 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
             if (font === '') activeEditor.chain().focus().unsetFontFamily().run();
             else activeEditor.chain().focus().setFontFamily(font).run();
           }}
-          className="rounded border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-800"
+          className="rounded border border-zinc-300 bg-white px-1.5 py-1 text-xs text-zinc-800"
         >
           {FONT_FAMILIES.map((f) => (
             <option key={f.label} value={f.value}>
@@ -368,7 +457,27 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
           ))}
         </select>
 
-        <span className="mx-1 h-4 w-px bg-zinc-200" aria-hidden="true" />
+        <select
+          aria-label="中文字号"
+          data-testid="word-select-fontsize"
+          value={currentFontSize}
+          onChange={(e) => {
+            if (!activeEditor) return;
+            const sz = e.target.value;
+            if (sz === '') activeEditor.chain().focus().unsetFontSize().run();
+            else activeEditor.chain().focus().setFontSize(sz).run();
+          }}
+          className="rounded border border-zinc-300 bg-white px-1.5 py-1 text-xs text-zinc-800"
+        >
+          <option value="">字号</option>
+          {CHINESE_FONT_SIZE_PT.map((s) => (
+            <option key={s.label} value={`${s.pt}pt`}>
+              {s.label} ({s.pt}pt)
+            </option>
+          ))}
+        </select>
+
+        <span className="mx-0.5 h-4 w-px bg-zinc-200" aria-hidden="true" />
         <button
           type="button"
           title="加粗 (Ctrl+B)"
@@ -403,6 +512,24 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         </button>
         <button
           type="button"
+          data-testid="word-btn-sup"
+          title="上标"
+          onClick={() => activeEditor?.chain().focus().toggleSuperscript().run()}
+          className={btnCls(activeEditor?.isActive('superscript'))}
+        >
+          X<sup>2</sup>
+        </button>
+        <button
+          type="button"
+          data-testid="word-btn-sub"
+          title="下标"
+          onClick={() => activeEditor?.chain().focus().toggleSubscript().run()}
+          className={btnCls(activeEditor?.isActive('subscript'))}
+        >
+          X<sub>2</sub>
+        </button>
+        <button
+          type="button"
           title="黄色荧光高亮"
           onClick={() => activeEditor?.chain().focus().toggleHighlight({ color: '#FEF08A' }).run()}
           className={btnCls(activeEditor?.isActive('highlight'))}
@@ -415,31 +542,31 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
             type="color"
             value={(activeEditor?.getAttributes('textStyle').color as string) || '#18181b'}
             onChange={(e) => activeEditor?.chain().focus().setColor(e.target.value).run()}
-            className="h-4 w-5 cursor-pointer border-0 bg-transparent p-0"
+            className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
           />
         </label>
 
-        <span className="mx-1 h-4 w-px bg-zinc-200" aria-hidden="true" />
+        <span className="mx-0.5 h-4 w-px bg-zinc-200" aria-hidden="true" />
         <button
           type="button"
           onClick={() => activeEditor?.chain().focus().setTextAlign('left').run()}
           className={btnCls(activeEditor?.isActive({ textAlign: 'left' }))}
         >
-          左对齐
+          左
         </button>
         <button
           type="button"
           onClick={() => activeEditor?.chain().focus().setTextAlign('center').run()}
           className={btnCls(activeEditor?.isActive({ textAlign: 'center' }))}
         >
-          居中
+          中
         </button>
         <button
           type="button"
           onClick={() => activeEditor?.chain().focus().setTextAlign('right').run()}
           className={btnCls(activeEditor?.isActive({ textAlign: 'right' }))}
         >
-          右对齐
+          右
         </button>
         <button
           type="button"
@@ -449,7 +576,35 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
           两端
         </button>
 
-        <span className="mx-1 h-4 w-px bg-zinc-200" aria-hidden="true" />
+        <button
+          type="button"
+          data-testid="word-btn-indent"
+          title="首行缩进 2 字符 (24pt)"
+          onClick={() => activeEditor?.chain().focus().setTextIndent(isIndented ? null : '24pt').run()}
+          className={btnCls(isIndented)}
+        >
+          首行缩进
+        </button>
+
+        <select
+          aria-label="行距"
+          data-testid="word-select-lineheight"
+          value={currentLineHeight}
+          onChange={(e) => {
+            if (!activeEditor) return;
+            const lh = e.target.value;
+            activeEditor.chain().focus().setLineHeight(lh === '' ? null : lh).run();
+          }}
+          className="rounded border border-zinc-300 bg-white px-1.5 py-1 text-xs text-zinc-800"
+        >
+          {LINE_HEIGHTS.map((l) => (
+            <option key={l.label} value={l.value}>
+              {l.label}
+            </option>
+          ))}
+        </select>
+
+        <span className="mx-0.5 h-4 w-px bg-zinc-200" aria-hidden="true" />
         <button
           type="button"
           onClick={() => activeEditor?.chain().focus().toggleBulletList().run()}
@@ -462,21 +617,118 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
           onClick={() => activeEditor?.chain().focus().toggleOrderedList().run()}
           className={btnCls(activeEditor?.isActive('orderedList'))}
         >
-          编号列表
+          编号
         </button>
 
-        <span className="mx-1 h-4 w-px bg-zinc-200" aria-hidden="true" />
+        <span className="mx-0.5 h-4 w-px bg-zinc-200" aria-hidden="true" />
+        <button
+          type="button"
+          data-testid="word-btn-link"
+          onClick={openLinkDialog}
+          className={btnCls(activeEditor?.isActive('link'))}
+        >
+          超链接
+        </button>
         <button
           type="button"
           onClick={() => activeEditor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}
           className={btnCls(false)}
         >
-          插入表格
+          表格
         </button>
         <button type="button" onClick={() => void handleInsertImage()} className={btnCls(false)}>
-          插入图片
+          图片
         </button>
       </div>
+
+      {/* 表格上下文操作条：光标在表格内时自动显示 */}
+      {inTable && (
+        <div
+          data-testid="word-table-toolbar"
+          className="flex flex-wrap items-center gap-1 border-b border-blue-200 bg-blue-50/70 px-3 py-1 text-xs text-blue-900 select-none"
+        >
+          <span className="mr-1 font-semibold">表格：</span>
+          <button
+            type="button"
+            onClick={() => activeEditor?.chain().focus().addRowBefore().run()}
+            className="rounded px-2 py-0.5 hover:bg-blue-100"
+          >
+            上方插行
+          </button>
+          <button
+            type="button"
+            onClick={() => activeEditor?.chain().focus().addRowAfter().run()}
+            className="rounded px-2 py-0.5 hover:bg-blue-100"
+          >
+            下方插行
+          </button>
+          <button
+            type="button"
+            onClick={() => activeEditor?.chain().focus().deleteRow().run()}
+            className="rounded px-2 py-0.5 hover:bg-blue-100"
+          >
+            删行
+          </button>
+          <span className="mx-0.5 h-3.5 w-px bg-blue-200" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => activeEditor?.chain().focus().addColumnBefore().run()}
+            className="rounded px-2 py-0.5 hover:bg-blue-100"
+          >
+            左侧插列
+          </button>
+          <button
+            type="button"
+            onClick={() => activeEditor?.chain().focus().addColumnAfter().run()}
+            className="rounded px-2 py-0.5 hover:bg-blue-100"
+          >
+            右侧插列
+          </button>
+          <button
+            type="button"
+            onClick={() => activeEditor?.chain().focus().deleteColumn().run()}
+            className="rounded px-2 py-0.5 hover:bg-blue-100"
+          >
+            删列
+          </button>
+          <span className="mx-0.5 h-3.5 w-px bg-blue-200" aria-hidden="true" />
+          <button
+            type="button"
+            disabled={!activeEditor?.can().mergeCells()}
+            onClick={() => activeEditor?.chain().focus().mergeCells().run()}
+            className="rounded px-2 py-0.5 hover:bg-blue-100 disabled:opacity-40"
+          >
+            合并单元格
+          </button>
+          <button
+            type="button"
+            disabled={!activeEditor?.can().splitCell()}
+            onClick={() => activeEditor?.chain().focus().splitCell().run()}
+            className="rounded px-2 py-0.5 hover:bg-blue-100 disabled:opacity-40"
+          >
+            拆分单元格
+          </button>
+          <span className="mx-0.5 h-3.5 w-px bg-blue-200" aria-hidden="true" />
+          <span className="text-[11px]">底纹：</span>
+          {CELL_SHADING_SWATCHES.map((sw) => (
+            <button
+              key={sw.label}
+              type="button"
+              title={sw.label}
+              onClick={() => activeEditor?.chain().focus().setCellAttribute('backgroundColor', sw.value).run()}
+              className="h-4 w-4 rounded border border-zinc-400"
+              style={{ backgroundColor: sw.swatch }}
+            />
+          ))}
+          <button
+            type="button"
+            onClick={() => activeEditor?.chain().focus().deleteTable().run()}
+            className="ml-auto rounded px-2 py-0.5 text-red-700 hover:bg-red-100"
+          >
+            删除表格
+          </button>
+        </div>
+      )}
 
       {/* 未支持 OOXML 对象防误删提醒条 */}
       {showUnsupportedBanner && (
@@ -498,7 +750,7 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         </div>
       )}
 
-      {/* A4 纸张编辑容器（每个打开的文字标签独立实例，切标签零销毁） */}
+      {/* A4 纸张编辑容器 */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {entries.map((entry) => (
           <SingleWordEditor
@@ -507,6 +759,7 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
             active={activeTab?.id === entry.docId}
             onRegisterEditor={handleRegisterEditor}
             onEdited={onEdited}
+            onHeaderFooterChange={handleHeaderFooterChange}
             onStatsChange={handleStatsChange}
           />
         ))}
@@ -517,6 +770,60 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         <span data-testid="word-status-chars">共 {activeChars} 字符</span>
         <span>纸张 A4 · {formatLabel}</span>
       </footer>
+
+      {/* 插入/编辑超链接弹窗 */}
+      {linkDialog.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
+          onClick={() => setLinkDialog({ open: false, url: '' })}
+        >
+          <div
+            data-testid="dialog-word-link"
+            className="w-full max-w-sm space-y-3 rounded-xl bg-white p-5 text-sm text-zinc-800 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-semibold text-zinc-900">设置超链接</h3>
+            <input
+              type="url"
+              data-testid="input-word-link-url"
+              value={linkDialog.url}
+              onChange={(e) => setLinkDialog((prev) => ({ ...prev, url: e.target.value }))}
+              placeholder="https://example.com"
+              className="w-full rounded border border-zinc-300 px-2.5 py-1.5 text-xs text-zinc-800"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') applyLink();
+              }}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  activeEditor?.chain().focus().unsetLink().run();
+                  setLinkDialog({ open: false, url: '' });
+                }}
+                className="rounded border border-zinc-300 px-3 py-1 text-xs text-zinc-600 hover:bg-zinc-100"
+              >
+                移除链接
+              </button>
+              <button
+                type="button"
+                onClick={() => setLinkDialog({ open: false, url: '' })}
+                className="rounded border border-zinc-300 px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-100"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                data-testid="btn-confirm-word-link"
+                onClick={applyLink}
+                className="rounded bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                确定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 });

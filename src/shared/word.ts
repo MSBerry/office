@@ -39,6 +39,8 @@ export interface DocTextRun {
   italic?: boolean;
   underline?: boolean;
   strike?: boolean;
+  sub?: boolean;
+  sup?: boolean;
   colorHex?: string;
   highlight?: string;
   fontFamily?: string;

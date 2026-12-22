@@ -128,4 +128,71 @@ describe('src/word-io 核心转换与探测', () => {
     expect(outMd).toContain('**加粗**');
     expect(outMd).toContain('| 值A | 值B |');
   });
+
+  it('W2 纵向跨行合并（rowspan <-> w:vMerge）、上下标（sub/sup）与首行缩进/行距完整往返', async () => {
+    const ast: KaijuanDocAst = {
+      ...createBlankWordAst(),
+      headerText: 'W2 页眉验证',
+      footerText: 'W2 页脚验证',
+      blocks: [
+        {
+          kind: 'paragraph',
+          firstLineIndentPt: 24,
+          lineSpacing: 1.5,
+          inlines: [
+            { kind: 'text', text: '化学式 H', fontSizePt: 12 },
+            { kind: 'text', text: '2', sub: true, fontSizePt: 12 },
+            { kind: 'text', text: 'O 与面积 m', fontSizePt: 12 },
+            { kind: 'text', text: '2', sup: true, fontSizePt: 12 },
+          ],
+        },
+        {
+          kind: 'table',
+          rows: [
+            [
+              {
+                rowspan: 2,
+                fillHex: '#D9E1F2',
+                paragraphs: [{ kind: 'paragraph', inlines: [{ kind: 'text', text: '跨两行分组', bold: true }] }],
+              },
+              { paragraphs: [{ kind: 'paragraph', inlines: [{ kind: 'text', text: '子项 A' }] }] },
+            ],
+            [
+              { paragraphs: [{ kind: 'paragraph', inlines: [{ kind: 'text', text: '子项 B' }] }] },
+            ],
+          ],
+        },
+      ],
+    };
+
+    const html = astToEditorHtml(ast);
+    expect(html).toContain('<sub>');
+    expect(html).toContain('<sup>');
+    expect(html).toContain('rowspan="2"');
+
+    const roundAst = editorHtmlToAst(html, ast);
+    const bytes = await astToDocxBytes(roundAst);
+    const reopened = docxBytesToAst(bytes);
+
+    expect(reopened.headerText).toBe('W2 页眉验证');
+    expect(reopened.footerText).toBe('W2 页脚验证');
+    const p0 = reopened.blocks[0];
+    expect(p0?.kind).toBe('paragraph');
+    if (p0?.kind === 'paragraph') {
+      expect(p0.firstLineIndentPt).toBe(24);
+      expect(p0.lineSpacing).toBe(1.5);
+      expect(p0.inlines.some((i) => i.kind === 'text' && i.sub === true && i.text === '2')).toBe(true);
+      expect(p0.inlines.some((i) => i.kind === 'text' && i.sup === true && i.text === '2')).toBe(true);
+    }
+
+    const tbl = reopened.blocks[1];
+    expect(tbl?.kind).toBe('table');
+    if (tbl?.kind === 'table') {
+      expect(tbl.rows).toHaveLength(2);
+      expect(tbl.rows[0]?.[0]?.rowspan).toBe(2);
+      expect(tbl.rows[0]?.[0]?.fillHex).toBe('#D9E1F2');
+      expect(tbl.rows[1]).toHaveLength(1);
+      expect(JSON.stringify(tbl.rows[1]?.[0])).toContain('子项 B');
+    }
+  });
 });
