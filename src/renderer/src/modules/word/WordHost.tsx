@@ -1,11 +1,14 @@
 /**
- * 第三期文字文档宿主（W1 + W2 高保真增强）：
+ * 第三期文字文档宿主（W1 + W2 + W3 高阶编辑工具）：
  * - 基于 Tiptap + ProseMirror 3.35.3（MIT），按需懒加载、每文档独立实例与撤销栈；
- * - W2 新增：16 档中文字号、行距、首行缩进 2 字符、上下标、超链接弹窗、页眉/页脚实时编辑、
- *   以及表格上下文工具条（插删行列、合并/拆分单元格、单元格底纹着色）。
+ * - W2：16 档中文字号、行距、首行缩进 2 字符、上下标、超链接弹窗、页眉/页脚实时编辑、表格上下文工具条；
+ * - W3：可折叠标题大纲侧栏、全文查找与替换（含区分大小写与单事务可撤销全部替换）、格式刷、
+ *   详细字数/中文字/英文词/段落统计，以及导出 Markdown / 纯文本入口。
  */
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import type { Node as PmNode } from '@tiptap/pm/model';
+import { undoDepth } from '@tiptap/pm/history';
 import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
 import { Color, FontFamily, TextStyle } from '@tiptap/extension-text-style';
@@ -16,12 +19,21 @@ import { CharacterCount } from '@tiptap/extensions';
 import { CHINESE_FONT_SIZE_PT, type KaijuanDocAst } from '@shared/word.ts';
 import type { TabItem } from '@renderer/shell/tabs.ts';
 import {
+  computeWordStats,
+  countDocParagraphs,
+  extractOutlineFromDoc,
+  type OutlineHeadingItem,
+  type WordDocStats,
+} from './doc-tools.ts';
+import {
   FontSize,
   ParagraphLayout,
+  SEARCH_PLUGIN_KEY,
   ShadedTableCell,
   ShadedTableHeader,
   SubscriptMark,
   SuperscriptMark,
+  WordSearchHighlight,
 } from './extensions.ts';
 import './word.css';
 
@@ -36,19 +48,42 @@ export interface WordHostHandle {
   updateBaseAst(docId: string, ast: KaijuanDocAst): void;
   disposeDocument(docId: string): void;
   snapshotDocument(docId: string): { html: string; ast: KaijuanDocAst } | undefined;
+  openFind(withReplace?: boolean): void;
 }
 
 interface WordHostProps {
   visible: boolean;
   activeTab: TabItem | undefined;
   onReady(): void;
-  onEdited(docId: string): void;
+  onDirtyChange(docId: string, dirty: boolean): void;
   onOpenFile(): void;
   onNewWord(): void;
   onSave(): void;
   onSaveAs(): void;
+  onExportText(): void;
   onError(message: string): void;
 }
+
+interface CapturedFormat {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  subscript: boolean;
+  superscript: boolean;
+  fontFamily: string | null;
+  fontSize: string | null;
+  color: string | null;
+  highlightColor: string | null;
+}
+
+const EMPTY_STATS: WordDocStats = {
+  chars: 0,
+  nonSpaceChars: 0,
+  cjkChars: 0,
+  englishWords: 0,
+  paragraphs: 0,
+};
 
 const FONT_FAMILIES = [
   { label: '默认字体', value: '' },
@@ -92,33 +127,55 @@ function guessImageMime(path: string): string {
   return 'image/png';
 }
 
+function scrollEditorPosIntoView(editor: Editor, pos: number): void {
+  try {
+    const safePos = Math.max(0, Math.min(pos, editor.state.doc.content.size));
+    const domInfo = editor.view.domAtPos(safePos);
+    const node = domInfo.node;
+    const el = node instanceof HTMLElement ? node : node.parentElement;
+    el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  } catch {
+    // 忽略极端选区越界
+  }
+}
+
 interface SingleWordEditorProps {
   entry: WordDocumentEntry;
   active: boolean;
+  painterArmed: boolean;
   onRegisterEditor(docId: string, editor: Editor | null): void;
-  onEdited(docId: string): void;
+  onDocUpdated(docId: string, editor: Editor): void;
   onHeaderFooterChange(docId: string, field: 'headerText' | 'footerText', value: string): void;
-  onStatsChange(docId: string, chars: number): void;
+  onDocMetaChange(docId: string, stats: WordDocStats, outline: OutlineHeadingItem[]): void;
+  onEditorMouseUp(editor: Editor): void;
 }
 
 function SingleWordEditor({
   entry,
   active,
+  painterArmed,
   onRegisterEditor,
-  onEdited,
+  onDocUpdated,
   onHeaderFooterChange,
-  onStatsChange,
+  onDocMetaChange,
+  onEditorMouseUp,
 }: SingleWordEditorProps): React.JSX.Element {
   const [headerText, setHeaderText] = useState(entry.baseAst.headerText ?? '');
   const [footerText, setFooterText] = useState(entry.baseAst.footerText ?? '');
-  const editedRef = useRef(onEdited);
-  const statsRef = useRef(onStatsChange);
-  editedRef.current = onEdited;
-  statsRef.current = onStatsChange;
+  const docUpdatedRef = useRef(onDocUpdated);
+  const metaRef = useRef(onDocMetaChange);
+  docUpdatedRef.current = onDocUpdated;
+  metaRef.current = onDocMetaChange;
+
+  const emitMeta = (ed: Editor): void => {
+    const stats = computeWordStats(ed.getText(), countDocParagraphs(ed.state.doc));
+    const outline = extractOutlineFromDoc(ed.state.doc);
+    metaRef.current(entry.docId, stats, outline);
+  };
 
   const editor = useEditor({
     extensions: [
-      StarterKit,
+      StarterKit.configure({ trailingNode: false }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
       TextStyle,
       FontSize,
@@ -134,6 +191,7 @@ function SingleWordEditor({
       ShadedTableCell,
       Image.configure({ allowBase64: true }),
       CharacterCount,
+      WordSearchHighlight,
     ],
     content: entry.initialHtml,
     editorProps: {
@@ -143,11 +201,11 @@ function SingleWordEditor({
       },
     },
     onCreate: ({ editor: ed }) => {
-      statsRef.current(entry.docId, ed.storage.characterCount.characters());
+      emitMeta(ed);
     },
     onUpdate: ({ editor: ed }) => {
-      editedRef.current(entry.docId);
-      statsRef.current(entry.docId, ed.storage.characterCount.characters());
+      docUpdatedRef.current(entry.docId, ed);
+      emitMeta(ed);
     },
   });
 
@@ -161,7 +219,14 @@ function SingleWordEditor({
   return (
     <div
       data-testid={`word-doc-pane-${entry.docId}`}
-      className={active ? 'h-full overflow-auto bg-zinc-100 px-6 py-6' : 'hidden'}
+      className={
+        active
+          ? `h-full overflow-auto bg-zinc-100 px-6 py-6 ${painterArmed ? 'cursor-crosshair' : ''}`
+          : 'hidden'
+      }
+      onMouseUp={() => {
+        if (editor) onEditorMouseUp(editor);
+      }}
     >
       <div className="mx-auto w-full max-w-[820px] rounded border border-zinc-200 bg-white px-14 py-10 shadow-sm">
         {/* 可编辑页眉 */}
@@ -201,33 +266,87 @@ function SingleWordEditor({
 }
 
 export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordHost(
-  { visible, activeTab, onReady, onEdited, onOpenFile, onNewWord, onSave, onSaveAs, onError },
+  {
+    visible,
+    activeTab,
+    onReady,
+    onDirtyChange,
+    onOpenFile,
+    onNewWord,
+    onSave,
+    onSaveAs,
+    onExportText,
+    onError,
+  },
   ref,
 ) {
   const [entries, setEntries] = useState<WordDocumentEntry[]>([]);
-  const [charCounts, setCharCounts] = useState<Record<string, number>>({});
+  const [statsMap, setStatsMap] = useState<Record<string, WordDocStats>>({});
+  const [outlineMap, setOutlineMap] = useState<Record<string, OutlineHeadingItem[]>>({});
   const [dismissedWarningFor, setDismissedWarningFor] = useState<string | null>(null);
   const [linkDialog, setLinkDialog] = useState<{ open: boolean; url: string }>({ open: false, url: '' });
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [painterFormat, setPainterFormat] = useState<CapturedFormat | null>(null);
   const [, setToolbarTick] = useState(0);
 
   const editorsMapRef = useRef<Map<string, Editor>>(new Map());
   const astMapRef = useRef<Map<string, KaijuanDocAst>>(new Map());
+  const cleanBaselineRef = useRef<Map<string, { doc: PmNode; header: string; footer: string; savedOnce: boolean }>>(
+    new Map(),
+  );
+  const findInputRef = useRef<HTMLInputElement>(null);
   const onReadyRef = useRef(onReady);
-  const onEditedRef = useRef(onEdited);
+  const onDirtyChangeRef = useRef(onDirtyChange);
   onReadyRef.current = onReady;
-  onEditedRef.current = onEdited;
+  onDirtyChangeRef.current = onDirtyChange;
 
   useEffect(() => {
     onReadyRef.current();
   }, []);
 
-  const handleRegisterEditor = useRef((docId: string, editor: Editor | null) => {
-    if (editor) editorsMapRef.current.set(docId, editor);
-    else editorsMapRef.current.delete(docId);
+  const syncDirtyFor = useRef((docId: string, editorOverride?: Editor) => {
+    const ed = editorOverride ?? editorsMapRef.current.get(docId);
+    const ast = astMapRef.current.get(docId);
+    const base = cleanBaselineRef.current.get(docId);
+    if (!ed || !ast || !base) return;
+    // 文档尚未保存过且撤销栈深度为 0 时（含插件首次自动归一化如表尾补空段），同步干净基线避免误标脏
+    if (!base.savedOnce && undoDepth(ed.state) === 0) {
+      base.doc = ed.state.doc;
+    }
+    const header = (ast.headerText ?? '').trim();
+    const footer = (ast.footerText ?? '').trim();
+    const isClean = ed.state.doc.eq(base.doc) && header === base.header && footer === base.footer;
+    onDirtyChangeRef.current(docId, !isClean);
   }).current;
 
-  const handleStatsChange = useRef((docId: string, chars: number) => {
-    setCharCounts((prev) => (prev[docId] === chars ? prev : { ...prev, [docId]: chars }));
+  const handleRegisterEditor = useRef((docId: string, editor: Editor | null) => {
+    if (editor) {
+      editorsMapRef.current.set(docId, editor);
+      const ast = astMapRef.current.get(docId);
+      cleanBaselineRef.current.set(docId, {
+        doc: editor.state.doc,
+        header: (ast?.headerText ?? '').trim(),
+        footer: (ast?.footerText ?? '').trim(),
+        savedOnce: false,
+      });
+    } else {
+      editorsMapRef.current.delete(docId);
+      cleanBaselineRef.current.delete(docId);
+    }
+  }).current;
+
+  const handleDocUpdated = useRef((docId: string, editor: Editor) => {
+    syncDirtyFor(docId, editor);
+  }).current;
+
+  const handleDocMetaChange = useRef((docId: string, stats: WordDocStats, outline: OutlineHeadingItem[]) => {
+    setStatsMap((prev) => ({ ...prev, [docId]: stats }));
+    setOutlineMap((prev) => ({ ...prev, [docId]: outline }));
   }).current;
 
   const handleHeaderFooterChange = useRef((docId: string, field: 'headerText' | 'footerText', value: string) => {
@@ -238,8 +357,17 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
     if (trimmed === '') delete next[field];
     else next[field] = trimmed;
     astMapRef.current.set(docId, next);
-    onEditedRef.current(docId);
+    syncDirtyFor(docId);
   }).current;
+
+  const openFindBar = useCallback((withReplace = false): void => {
+    setFindOpen(true);
+    if (withReplace) setReplaceOpen(true);
+    setTimeout(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    }, 0);
+  }, []);
 
   useImperativeHandle(
     ref,
@@ -253,12 +381,27 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
       },
       updateBaseAst(docId: string, ast: KaijuanDocAst): void {
         astMapRef.current.set(docId, ast);
+        const ed = editorsMapRef.current.get(docId);
+        if (ed) {
+          cleanBaselineRef.current.set(docId, {
+            doc: ed.state.doc,
+            header: (ast.headerText ?? '').trim(),
+            footer: (ast.footerText ?? '').trim(),
+            savedOnce: true,
+          });
+        }
       },
       disposeDocument(docId: string): void {
         astMapRef.current.delete(docId);
         editorsMapRef.current.delete(docId);
+        cleanBaselineRef.current.delete(docId);
         setEntries((prev) => prev.filter((e) => e.docId !== docId));
-        setCharCounts((prev) => {
+        setStatsMap((prev) => {
+          const next = { ...prev };
+          delete next[docId];
+          return next;
+        });
+        setOutlineMap((prev) => {
           const next = { ...prev };
           delete next[docId];
           return next;
@@ -270,12 +413,16 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         if (!ed || !ast) return undefined;
         return { html: ed.getHTML(), ast };
       },
+      openFind(withReplace = false): void {
+        openFindBar(withReplace);
+      },
     }),
-    [],
+    [openFindBar],
   );
 
   const activeEditor = activeTab ? editorsMapRef.current.get(activeTab.id) : undefined;
-  const activeChars = activeTab ? (charCounts[activeTab.id] ?? 0) : 0;
+  const activeStats = activeTab ? (statsMap[activeTab.id] ?? EMPTY_STATS) : EMPTY_STATS;
+  const activeOutline = activeTab ? (outlineMap[activeTab.id] ?? []) : [];
 
   useEffect(() => {
     if (!activeEditor) return;
@@ -287,6 +434,137 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
       activeEditor.off('transaction', bump);
     };
   }, [activeEditor]);
+
+  // 同步查找词与大小写开关到当前活动编辑器
+  useEffect(() => {
+    if (!activeEditor) return;
+    if (!findOpen) {
+      const st = SEARCH_PLUGIN_KEY.getState(activeEditor.state);
+      if (st && (st.query !== '' || st.matches.length > 0)) {
+        activeEditor.commands.clearSearch();
+      }
+      return;
+    }
+    activeEditor.commands.setSearchQuery(findQuery, caseSensitive);
+    const st = SEARCH_PLUGIN_KEY.getState(activeEditor.state);
+    if (st && st.matches.length > 0) {
+      scrollEditorPosIntoView(activeEditor, st.matches[st.activeIndex]!.from);
+    }
+  }, [activeEditor, findOpen, findQuery, caseSensitive]);
+
+  const closeFindBar = useCallback((): void => {
+    setFindOpen(false);
+    setReplaceOpen(false);
+    for (const ed of editorsMapRef.current.values()) {
+      ed.commands.clearSearch();
+    }
+  }, []);
+
+  // 按 Esc 取消格式刷或关闭查找栏
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      if (painterFormat !== null) {
+        setPainterFormat(null);
+      } else if (findOpen) {
+        closeFindBar();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [visible, painterFormat, findOpen, closeFindBar]);
+
+  const searchState = activeEditor ? SEARCH_PLUGIN_KEY.getState(activeEditor.state) : undefined;
+  const matchCount = searchState?.matches.length ?? 0;
+  const activeMatchIndex = searchState?.activeIndex ?? 0;
+
+  const stepMatch = (delta: number): void => {
+    if (!activeEditor || matchCount === 0) return;
+    const nextIdx = (activeMatchIndex + delta + matchCount) % matchCount;
+    activeEditor.commands.setSearchActiveIndex(nextIdx);
+    const st = SEARCH_PLUGIN_KEY.getState(activeEditor.state);
+    const m = st?.matches[st.activeIndex];
+    if (m) scrollEditorPosIntoView(activeEditor, m.from);
+  };
+
+  const handleReplaceOne = (): void => {
+    if (!activeEditor || !searchState || searchState.matches.length === 0) return;
+    const target = searchState.matches[searchState.activeIndex];
+    if (!target) return;
+    const { tr } = activeEditor.state;
+    tr.insertText(replaceText, target.from, target.to);
+    activeEditor.view.dispatch(tr);
+  };
+
+  const handleReplaceAll = (): void => {
+    if (!activeEditor || !searchState || searchState.matches.length === 0) return;
+    // 在单次 ProseMirror 事务中自后向前替换全部匹配，保证单次 Ctrl+Z 完整撤销
+    const { tr } = activeEditor.state;
+    for (let i = searchState.matches.length - 1; i >= 0; i--) {
+      const m = searchState.matches[i]!;
+      tr.insertText(replaceText, m.from, m.to);
+    }
+    activeEditor.view.dispatch(tr);
+  };
+
+  const handleToggleFormatPainter = (): void => {
+    if (painterFormat !== null) {
+      setPainterFormat(null);
+      return;
+    }
+    if (!activeEditor) return;
+    const textStyleAttrs = activeEditor.getAttributes('textStyle');
+    const highlightAttrs = activeEditor.getAttributes('highlight');
+    setPainterFormat({
+      bold: activeEditor.isActive('bold'),
+      italic: activeEditor.isActive('italic'),
+      underline: activeEditor.isActive('underline'),
+      strike: activeEditor.isActive('strike'),
+      subscript: activeEditor.isActive('subscript'),
+      superscript: activeEditor.isActive('superscript'),
+      fontFamily: (textStyleAttrs.fontFamily as string | undefined) ?? null,
+      fontSize: (textStyleAttrs.fontSize as string | undefined) ?? null,
+      color: (textStyleAttrs.color as string | undefined) ?? null,
+      highlightColor: activeEditor.isActive('highlight')
+        ? ((highlightAttrs.color as string | undefined) ?? '#FEF08A')
+        : null,
+    });
+  };
+
+  const handleEditorMouseUp = useCallback(
+    (ed: Editor): void => {
+      if (painterFormat === null) return;
+      if (ed.state.selection.empty) return;
+      let chain = ed.chain().focus();
+      chain = painterFormat.bold ? chain.setBold() : chain.unsetBold();
+      chain = painterFormat.italic ? chain.setItalic() : chain.unsetItalic();
+      chain = painterFormat.underline ? chain.setUnderline() : chain.unsetUnderline();
+      chain = painterFormat.strike ? chain.setStrike() : chain.unsetStrike();
+      if (painterFormat.subscript) chain = chain.setMark('subscript');
+      else chain = chain.unsetMark('subscript');
+      if (painterFormat.superscript) chain = chain.setMark('superscript');
+      else chain = chain.unsetMark('superscript');
+      if (painterFormat.fontFamily) chain = chain.setFontFamily(painterFormat.fontFamily);
+      else chain = chain.unsetFontFamily();
+      if (painterFormat.fontSize) chain = chain.setFontSize(painterFormat.fontSize);
+      else chain = chain.unsetFontSize();
+      if (painterFormat.color) chain = chain.setColor(painterFormat.color);
+      else chain = chain.unsetColor();
+      if (painterFormat.highlightColor) chain = chain.setHighlight({ color: painterFormat.highlightColor });
+      else chain = chain.unsetHighlight();
+      chain.run();
+      setPainterFormat(null);
+    },
+    [painterFormat],
+  );
+
+  const handleJumpToOutline = (item: OutlineHeadingItem): void => {
+    if (!activeEditor) return;
+    const targetPos = Math.min(item.pos + 1, activeEditor.state.doc.content.size);
+    activeEditor.chain().focus().setTextSelection(targetPos).run();
+    scrollEditorPosIntoView(activeEditor, targetPos);
+  };
 
   const handleInsertImage = async (): Promise<void> => {
     if (!activeEditor) return;
@@ -377,6 +655,15 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         >
           另存为
         </button>
+        <button
+          type="button"
+          data-testid="word-btn-export-text"
+          onClick={onExportText}
+          title="导出为 Markdown (.md) 或纯文本 (.txt)"
+          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 hover:bg-zinc-100"
+        >
+          导出 MD/TXT
+        </button>
         <span className="mx-1 h-4 w-px bg-zinc-300" aria-hidden="true" />
         <button
           type="button"
@@ -413,13 +700,51 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         >
           重做
         </button>
+        <span className="mx-1 h-4 w-px bg-zinc-300" aria-hidden="true" />
+        <button
+          type="button"
+          data-testid="word-btn-outline"
+          onClick={() => setOutlineOpen((v) => !v)}
+          title="切换左侧标题大纲导航"
+          className={btnCls(outlineOpen)}
+        >
+          大纲 ({activeOutline.length})
+        </button>
+        <button
+          type="button"
+          data-testid="word-btn-find"
+          onClick={() => openFindBar(false)}
+          title="查找与替换 (Ctrl+F / Ctrl+H)"
+          className={btnCls(findOpen)}
+        >
+          查找替换
+        </button>
         <span className="ml-auto rounded bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-medium text-blue-700">
           {formatLabel}
         </span>
       </div>
 
-      {/* 顶栏 2：富文本排版工具条（W2 补全中文字号、行距、首行缩进、上下标、超链接） */}
+      {/* 顶栏 2：富文本排版工具条 */}
       <div className="flex flex-wrap items-center gap-1 border-b border-zinc-200 bg-white px-3 py-1.5 text-xs select-none">
+        <button
+          type="button"
+          data-testid="word-btn-format-painter"
+          onClick={handleToggleFormatPainter}
+          title={
+            painterFormat
+              ? '格式刷已激活：拖选目标文字即可应用格式（按 Esc 取消）'
+              : '格式刷：复制当前光标/选区格式，再拖选目标文字应用'
+          }
+          className={
+            painterFormat
+              ? 'rounded bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-400'
+              : btnCls(false)
+          }
+        >
+          格式刷
+        </button>
+        <span className="mx-0.5 h-4 w-px bg-zinc-200" aria-hidden="true" />
+
         <select
           aria-label="段落层级"
           value={currentHeadingValue}
@@ -641,6 +966,124 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         </button>
       </div>
 
+      {/* 查找与替换工具条（Ctrl+F / Ctrl+H） */}
+      {findOpen && (
+        <div
+          data-testid="word-find-bar"
+          className="flex shrink-0 flex-col gap-1.5 border-b border-blue-200 bg-blue-50/60 px-3 py-2 text-xs text-zinc-800"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={findInputRef}
+              type="text"
+              data-testid="word-find-input"
+              aria-label="查找文字"
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  stepMatch(e.shiftKey ? -1 : 1);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeFindBar();
+                }
+              }}
+              placeholder="输入要查找的文字…"
+              className="w-56 rounded border border-zinc-300 bg-white px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+            />
+            <span data-testid="word-find-counter" className="min-w-12 font-mono text-zinc-600">
+              {matchCount > 0 ? `${activeMatchIndex + 1} / ${matchCount}` : '0 / 0'}
+            </span>
+            <button
+              type="button"
+              data-testid="word-find-prev"
+              disabled={matchCount === 0}
+              onClick={() => stepMatch(-1)}
+              className="rounded border border-zinc-300 bg-white px-2 py-0.5 hover:bg-zinc-100 disabled:opacity-40"
+            >
+              上一个
+            </button>
+            <button
+              type="button"
+              data-testid="word-find-next"
+              disabled={matchCount === 0}
+              onClick={() => stepMatch(1)}
+              className="rounded border border-zinc-300 bg-white px-2 py-0.5 hover:bg-zinc-100 disabled:opacity-40"
+            >
+              下一个
+            </button>
+            <label className="flex items-center gap-1 text-zinc-700 select-none">
+              <input
+                type="checkbox"
+                data-testid="word-find-case"
+                checked={caseSensitive}
+                onChange={(e) => setCaseSensitive(e.target.checked)}
+              />
+              <span>区分大小写</span>
+            </label>
+            <button
+              type="button"
+              data-testid="word-find-toggle-replace"
+              onClick={() => setReplaceOpen((v) => !v)}
+              className="rounded px-2 py-0.5 text-blue-700 hover:bg-blue-100"
+            >
+              {replaceOpen ? '收起替换' : '展开替换'}
+            </button>
+            <button
+              type="button"
+              data-testid="word-find-close"
+              aria-label="关闭查找替换"
+              onClick={closeFindBar}
+              className="ml-auto rounded px-2 py-0.5 text-zinc-500 hover:bg-zinc-200"
+            >
+              ✕
+            </button>
+          </div>
+
+          {replaceOpen && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                data-testid="word-replace-input"
+                aria-label="替换为"
+                value={replaceText}
+                onChange={(e) => setReplaceText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleReplaceOne();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    closeFindBar();
+                  }
+                }}
+                placeholder="替换为…"
+                className="w-56 rounded border border-zinc-300 bg-white px-2 py-1 text-xs focus:border-blue-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="word-btn-replace-one"
+                disabled={matchCount === 0}
+                onClick={handleReplaceOne}
+                className="rounded border border-zinc-300 bg-white px-2.5 py-0.5 hover:bg-zinc-100 disabled:opacity-40"
+              >
+                替换
+              </button>
+              <button
+                type="button"
+                data-testid="word-btn-replace-all"
+                disabled={matchCount === 0}
+                onClick={handleReplaceAll}
+                className="rounded bg-blue-600 px-2.5 py-0.5 font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+              >
+                全部替换
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 表格上下文操作条：光标在表格内时自动显示 */}
       {inTable && (
         <div
@@ -750,25 +1193,77 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
         </div>
       )}
 
-      {/* A4 纸张编辑容器 */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {entries.map((entry) => (
-          <SingleWordEditor
-            key={entry.docId}
-            entry={entry}
-            active={activeTab?.id === entry.docId}
-            onRegisterEditor={handleRegisterEditor}
-            onEdited={onEdited}
-            onHeaderFooterChange={handleHeaderFooterChange}
-            onStatsChange={handleStatsChange}
-          />
-        ))}
+      {/* 主编辑区：可选左侧大纲栏 + A4 纸张编辑容器 */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {outlineOpen && (
+          <aside
+            data-testid="word-outline-panel"
+            className="flex w-56 shrink-0 flex-col border-r border-zinc-200 bg-white"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-700">
+              <span>文档大纲</span>
+              <button
+                type="button"
+                onClick={() => setOutlineOpen(false)}
+                className="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto p-2 text-xs">
+              {activeOutline.length === 0 ? (
+                <p className="px-2 py-4 text-center text-[11px] text-zinc-400">
+                  暂无标题，可在工具栏选择「标题 1/2/3」生成大纲
+                </p>
+              ) : (
+                <ul className="space-y-0.5">
+                  {activeOutline.map((item) => (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        data-testid="word-outline-item"
+                        onClick={() => handleJumpToOutline(item)}
+                        style={{ paddingLeft: `${8 + (item.level - 1) * 12}px` }}
+                        className="w-full truncate rounded py-1.5 pr-2 text-left text-zinc-700 hover:bg-blue-50 hover:text-blue-700"
+                        title={item.text}
+                      >
+                        <span className="mr-1 font-mono text-[10px] text-zinc-400">H{item.level}</span>
+                        {item.text}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </aside>
+        )}
+
+        <div className="min-h-0 flex-1 overflow-hidden">
+          {entries.map((entry) => (
+            <SingleWordEditor
+              key={entry.docId}
+              entry={entry}
+              active={activeTab?.id === entry.docId}
+              painterArmed={painterFormat !== null}
+              onRegisterEditor={handleRegisterEditor}
+              onDocUpdated={handleDocUpdated}
+              onHeaderFooterChange={handleHeaderFooterChange}
+              onDocMetaChange={handleDocMetaChange}
+              onEditorMouseUp={handleEditorMouseUp}
+            />
+          ))}
+        </div>
       </div>
 
       {/* 底部状态栏 */}
       <footer className="flex h-7 shrink-0 items-center justify-between border-t border-zinc-200 bg-zinc-50 px-4 text-xs text-zinc-500 select-none">
-        <span data-testid="word-status-chars">共 {activeChars} 字符</span>
-        <span>纸张 A4 · {formatLabel}</span>
+        <span data-testid="word-status-chars">
+          共 {activeStats.chars} 字符 · {activeStats.cjkChars} 中文字 · {activeStats.paragraphs} 段落
+        </span>
+        <span>
+          {activeStats.englishWords > 0 ? `${activeStats.englishWords} 英文词 · ` : ''}
+          纸张 A4 · {formatLabel}
+        </span>
       </footer>
 
       {/* 插入/编辑超链接弹窗 */}
@@ -801,7 +1296,7 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
                   activeEditor?.chain().focus().unsetLink().run();
                   setLinkDialog({ open: false, url: '' });
                 }}
-                className="rounded border border-zinc-300 px-3 py-1 text-xs text-zinc-600 hover:bg-zinc-100"
+                className="mr-auto rounded px-2.5 py-1 text-xs text-red-600 hover:bg-red-50"
               >
                 移除链接
               </button>

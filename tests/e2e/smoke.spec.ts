@@ -9,6 +9,7 @@ import { createBlankWorkbookData } from '../../src/shared/sheets.ts';
 import { createBlankWordAst } from '../../src/shared/word.ts';
 import { RES_CONDITIONAL_FORMATTING, RES_DATA_VALIDATION, RES_FILTER, RES_NOTE, xlsxBytesToUniver } from '../../src/sheets-io/index.ts';
 import { docxBytesToAst } from '../../src/word-io/index.ts';
+import { decodeTextSmart } from '../../src/word-io/text-io.ts';
 
 const SAMPLES = process.env.KAIJUAN_SAMPLES ?? 'F:/tmp/kaijuan-samples';
 const ARXIV_PDF = join(SAMPLES, 'public', 'arxiv-attention.pdf');
@@ -844,6 +845,88 @@ test('W2 文字崩溃恢复（.doc.gz）一键恢复、页眉页脚/首行缩进
   } finally {
     await app.close();
     rmSync(userDataDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('W3 文字高阶工具：标题大纲导航、Ctrl+H 全部替换与单次撤销、字数统计与导出 MD/TXT (GB18030)', async () => {
+  if (!existsSync(WORD_STYLES_DOCX)) {
+    console.warn(`[test:e2e] 跳过 W3 用例：样本不存在（${WORD_STYLES_DOCX}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-w3-e2e-'));
+  const docCopy = join(workDir, 'styles-w3.docx');
+  copyFileSync(WORD_STYLES_DOCX, docCopy);
+  const expectedMd = join(workDir, 'styles-w3_导出.md');
+  const expectedTxt = join(workDir, 'styles-w3_导出.txt');
+
+  const { app, cleanup } = await launchIsolated([docCopy]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('word-workspace')).toBeVisible({ timeout: 25_000 });
+    const prose = win.locator('[data-testid="word-workspace"] .kaijuan-word-prose');
+    await expect(prose).toContainText('2026年度技术架构评审报告');
+
+    // 1. 底部状态栏显示字数、中文字数与段落数
+    const statusChars = win.getByTestId('word-status-chars');
+    await expect(statusChars).toContainText('字符');
+    await expect(statusChars).toContainText('中文字');
+    await expect(statusChars).toContainText('段落');
+
+    // 2. 标题大纲侧栏：展开、列出标题并点击跳转
+    await win.getByTestId('word-btn-outline').click();
+    const outlinePanel = win.getByTestId('word-outline-panel');
+    await expect(outlinePanel).toBeVisible();
+    await expect(outlinePanel.getByTestId('word-outline-item').first()).toContainText('2026年度技术架构评审报告');
+    await outlinePanel.getByTestId('word-outline-item').first().click();
+
+    // 3. Ctrl+H 唤起查找替换栏 → 查找「技术」→ 全部替换 → 单次 Ctrl+Z 完整撤销
+    await win.keyboard.press('Control+h');
+    await expect(win.getByTestId('word-find-bar')).toBeVisible();
+    await expect(win.getByTestId('word-replace-input')).toBeVisible();
+
+    await win.getByTestId('word-find-input').fill('技术');
+    await expect(win.getByTestId('word-find-counter')).not.toHaveText('0 / 0');
+
+    await win.getByTestId('word-replace-input').fill('工程替身');
+    await win.getByTestId('word-btn-replace-all').click();
+    await expect(prose).toContainText('2026年度工程替身架构评审报告');
+    await expect(win.getByTestId('word-find-counter')).toHaveText('0 / 0');
+
+    // Esc 关闭查找栏，聚焦正文后单次 Ctrl+Z 撤销全部替换并自动消除脏点
+    await win.getByTestId('word-find-close').click();
+    await expect(win.getByTestId('word-find-bar')).toHaveCount(0);
+    await prose.locator('h1').first().click();
+    await win.keyboard.press('Control+z');
+    await expect(prose).toContainText('2026年度技术架构评审报告');
+    await expect(prose).not.toContainText('工程替身');
+    await expect(win.getByTestId('tab-dirty-dot')).toHaveCount(0);
+
+    // 4. 导出 Markdown (.md) 与 GB18030 纯文本 (.txt)，绝不覆盖源 .docx
+    await win.getByTestId('word-btn-export-text').click();
+    await expect(win.getByTestId('dialog-export-word-text')).toBeVisible();
+    await expect(win.getByTestId('input-word-export-output')).toHaveValue(expectedMd);
+    await win.getByTestId('btn-confirm-export-word-text').click();
+    await expect(win.getByTestId('toast-success')).toContainText('styles-w3_导出.md', { timeout: 15_000 });
+    expect(existsSync(expectedMd)).toBe(true);
+    const mdText = readFileSync(expectedMd, 'utf-8');
+    expect(mdText).toContain('# 2026年度技术架构评审报告');
+
+    await win.getByTestId('word-btn-export-text').click();
+    await expect(win.getByTestId('dialog-export-word-text')).toBeVisible();
+    await win.getByTestId('radio-export-txt').click();
+    await expect(win.getByTestId('input-word-export-output')).toHaveValue(expectedTxt);
+    await win.getByTestId('select-word-text-encoding').selectOption('gb18030');
+    await win.getByTestId('btn-confirm-export-word-text').click();
+    await expect(win.getByTestId('toast-success')).toContainText('styles-w3_导出.txt', { timeout: 15_000 });
+    expect(existsSync(expectedTxt)).toBe(true);
+    const decodedTxt = decodeTextSmart(new Uint8Array(readFileSync(expectedTxt)));
+    expect(decodedTxt.encoding).toBe('gb18030');
+    expect(decodedTxt.text).toContain('2026年度技术架构评审报告');
+  } finally {
+    await cleanup();
     rmSync(workDir, { recursive: true, force: true });
   }
 });

@@ -116,3 +116,14 @@
   background: rgba(59, 130, 246, 0.15);
   pointer-events: none;
 }
+
+.kaijuan-word-prose .kaijuan-find-match {
+  background-color: #fef08a;
+  border-radius: 2px;
+}
+
+.kaijuan-word-prose .kaijuan-find-active {
+  background-color: #fb923c;
+  color: #ffffff;
+  border-radius: 2px;
+}
