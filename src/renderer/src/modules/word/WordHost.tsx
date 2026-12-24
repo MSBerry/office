@@ -61,6 +61,8 @@ interface WordHostProps {
   onSave(): void;
   onSaveAs(): void;
   onExportText(): void;
+  onExportPdf(): void;
+  onPrint(): void;
   onError(message: string): void;
 }
 
@@ -276,6 +278,8 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
     onSave,
     onSaveAs,
     onExportText,
+    onExportPdf,
+    onPrint,
     onError,
   },
   ref,
@@ -663,6 +667,24 @@ export const WordHost = forwardRef<WordHostHandle, WordHostProps>(function WordH
           className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 hover:bg-zinc-100"
         >
           导出 MD/TXT
+        </button>
+        <button
+          type="button"
+          data-testid="word-btn-export-pdf"
+          onClick={onExportPdf}
+          title="导出为可检索矢量 PDF"
+          className="rounded border border-blue-300 bg-blue-50 px-2.5 py-1 font-medium text-blue-700 hover:bg-blue-100"
+        >
+          导出 PDF
+        </button>
+        <button
+          type="button"
+          data-testid="word-btn-print"
+          onClick={onPrint}
+          title="页面设置与打印 (Ctrl+P)"
+          className="rounded border border-zinc-300 bg-white px-2.5 py-1 text-zinc-700 hover:bg-zinc-100"
+        >
+          打印
         </button>
         <span className="mx-1 h-4 w-px bg-zinc-300" aria-hidden="true" />
         <button

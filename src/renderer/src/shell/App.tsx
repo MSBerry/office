@@ -23,6 +23,10 @@ import {
 import type { SheetsHostHandle } from '@renderer/modules/sheets/SheetsHost.tsx';
 import { ExportTextDialog } from '@renderer/modules/word/ExportTextDialog.tsx';
 import type { WordHostHandle } from '@renderer/modules/word/WordHost.tsx';
+import {
+  WordPrintExportPdfDialog,
+  type WordPrintDialogMode,
+} from '@renderer/modules/word/WordPrintExportPdfDialog.tsx';
 import { AboutDialog } from './AboutDialog.tsx';
 import { CompressDialog } from './CompressDialog.tsx';
 import { HomePage } from './HomePage.tsx';
@@ -151,6 +155,12 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     sourcePath: string;
     activeSheetId?: string;
     workbook: UniverWorkbookData;
+  } | null>(null);
+  const [wordPrintState, setWordPrintState] = useState<{
+    mode: WordPrintDialogMode;
+    sourceName: string;
+    sourcePath: string;
+    snapshot: { html: string; ast: KaijuanDocAst };
   } | null>(null);
 
   const sheetsHostRef = useRef<SheetsHostHandle>(null);
@@ -668,6 +678,50 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
       });
     } catch (err) {
       setToastError(`读取表格失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [setToastError]);
+
+  const openWordPrintDialog = useCallback(
+    (tabId: string, mode: WordPrintDialogMode): void => {
+      const tab = useShellStore.getState().tabs.find((t) => t.id === tabId);
+      if (!tab || tab.kind !== 'word') return;
+      const snap = wordHostRef.current?.snapshotDocument(tab.id);
+      if (snap === undefined) {
+        setToastError('无法读取当前文字文档内容，请稍后重试。');
+        return;
+      }
+      setWordPrintState({
+        mode,
+        sourceName: tab.name,
+        sourcePath: tab.path,
+        snapshot: snap,
+      });
+    },
+    [setToastError],
+  );
+
+  const openHomeWordToPdf = useCallback(async (): Promise<void> => {
+    setToastError(null);
+    const picked = await window.kaijuan.dialog.openWord('选择要转为 PDF 的文字文档');
+    if (picked === undefined) return;
+    try {
+      const res = await window.kaijuan.jobs.run({
+        kind: 'word-open',
+        jobId: `job-word-topdf-${Date.now()}`,
+        sourcePath: picked,
+      });
+      if (!res.ok || res.kind !== 'word-open') {
+        setToastError(res.ok ? '读取文字文档失败' : res.error);
+        return;
+      }
+      setWordPrintState({
+        mode: 'export-pdf',
+        sourceName: res.name,
+        sourcePath: res.path,
+        snapshot: { html: res.html, ast: res.ast },
+      });
+    } catch (err) {
+      setToastError(`读取文字文档失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }, [setToastError]);
 
@@ -1293,6 +1347,9 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         } else if (key === 'h') {
           e.preventDefault();
           wordHostRef.current?.openFind(true);
+        } else if (key === 'p') {
+          e.preventDefault();
+          openWordPrintDialog(curTabId, 'print');
         }
         return;
       }
@@ -1329,6 +1386,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
     history,
     openDialog,
     openSheetPrintDialog,
+    openWordPrintDialog,
     requestCloseTab,
     saveTab,
     setPrintOpen,
@@ -1556,6 +1614,12 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
                   snapshot: snap,
                 });
               }}
+              onExportPdf={() => {
+                if (activeTab !== undefined) openWordPrintDialog(activeTab.id, 'export-pdf');
+              }}
+              onPrint={() => {
+                if (activeTab !== undefined) openWordPrintDialog(activeTab.id, 'print');
+              }}
               onError={(msg) => setToastError(msg)}
             />
           </Suspense>
@@ -1568,6 +1632,7 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
               onNewSheet={createNewSheet}
               onNewWord={createNewWord}
               onSheetToPdf={() => void openHomeSheetToPdf()}
+              onWordToPdf={() => void openHomeWordToPdf()}
               onOpenPath={(p) => void openPath(p)}
               onRemoveRecent={(p) => void window.kaijuan.recent.remove(p).then(setRecent)}
               onClearMissingRecent={() => void window.kaijuan.recent.clearMissing().then(setRecent)}
@@ -1623,6 +1688,17 @@ function ShellWorkspace({ pendingPaths }: { pendingPaths: React.RefObject<string
         activeSheetId={sheetPrintState?.activeSheetId}
         workbook={sheetPrintState?.workbook ?? null}
         onClose={() => setSheetPrintState(null)}
+        onOpenPath={(p) => void openPath(p)}
+        onPrinted={(msg) => setToastSuccess(msg)}
+        onError={(msg) => setToastError(msg)}
+      />
+      <WordPrintExportPdfDialog
+        open={wordPrintState !== null}
+        mode={wordPrintState?.mode ?? 'export-pdf'}
+        sourceName={wordPrintState?.sourceName ?? ''}
+        sourcePath={wordPrintState?.sourcePath ?? ''}
+        snapshot={wordPrintState?.snapshot ?? null}
+        onClose={() => setWordPrintState(null)}
         onOpenPath={(p) => void openPath(p)}
         onPrinted={(msg) => setToastSuccess(msg)}
         onError={(msg) => setToastError(msg)}

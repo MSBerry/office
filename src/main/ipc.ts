@@ -7,10 +7,13 @@ import type {
   AuthorizedFile,
   ExportSheetPdfRequest,
   ExportSheetPdfResult,
+  ExportWordPdfRequest,
+  ExportWordPdfResult,
   PageNumberOptions,
   PrintImagesRequest,
   PrintResult,
   PrintSheetRequest,
+  PrintWordRequest,
   RecentItem,
   RecoverySaveRequest,
   RecoverySaveSheetRequest,
@@ -33,7 +36,13 @@ import type { Logger } from './logger.ts';
 import { defaultDerivedPath } from './output-path.ts';
 import { applyPageNumbersToPdf, applyWatermarkToPdf } from './pdf-content-stamp.ts';
 import { pdfHasSignature } from './pdf-signature.ts';
-import { exportSheetWorkbookToPdf, printRenderedImages, printSheetWorkbook } from './print.ts';
+import {
+  exportSheetWorkbookToPdf,
+  exportWordDocumentToPdf,
+  printRenderedImages,
+  printSheetWorkbook,
+  printWordDocument,
+} from './print.ts';
 import { FILE_SCHEME } from './protocol.ts';
 import { addRecent, removeRecent } from './recent.ts';
 import {
@@ -208,6 +217,15 @@ export function registerIpc(deps: IpcDeps): void {
     return result.canceled ? undefined : result.filePaths[0];
   });
 
+  ipcMain.handle(CH.dialogOpenWord, async (_e, title: unknown): Promise<string | undefined> => {
+    const result = await dialog.showOpenDialog({
+      title: typeof title === 'string' && title !== '' ? title : '选择文字文档',
+      properties: ['openFile'],
+      filters: [{ name: '文字文档（.docx / .md / .txt）', extensions: ['docx', 'md', 'txt'] }],
+    });
+    return result.canceled ? undefined : result.filePaths[0];
+  });
+
   ipcMain.handle(CH.fileAuthorize, (_e, path: unknown): AuthorizedFile => {
     if (typeof path !== 'string' || path === '') throw new Error('授权需要一个文件路径');
     // 先解成绝对真实路径（解符号链接）再入表，免得同一文件有多种写法
@@ -359,6 +377,18 @@ export function registerIpc(deps: IpcDeps): void {
     const req = request as ExportSheetPdfRequest;
     if (!req?.workbook || !req?.options) return { ok: false, error: '无效的导出 PDF 请求' };
     return exportSheetWorkbookToPdf(req, log);
+  });
+
+  ipcMain.handle(CH.printWord, async (_e, request: unknown): Promise<PrintResult> => {
+    const req = request as PrintWordRequest;
+    if (typeof req?.html !== 'string' || !req?.ast || !req?.options) return { ok: false, error: '无效的文字打印请求' };
+    return printWordDocument(req, log);
+  });
+
+  ipcMain.handle(CH.wordExportPdf, async (_e, request: unknown): Promise<ExportWordPdfResult> => {
+    const req = request as ExportWordPdfRequest;
+    if (typeof req?.html !== 'string' || !req?.ast || !req?.options) return { ok: false, error: '无效的文字导出 PDF 请求' };
+    return exportWordDocumentToPdf(req, log);
   });
 
   ipcMain.on(CH.logWrite, (_e, message: unknown) => {

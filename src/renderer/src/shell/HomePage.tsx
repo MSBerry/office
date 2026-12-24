@@ -8,6 +8,7 @@ interface HomePageProps {
   onNewSheet(): void;
   onNewWord(): void;
   onSheetToPdf(): void;
+  onWordToPdf(): void;
   onOpenPath(path: string): void;
   onRemoveRecent(path: string): void;
   onClearMissingRecent(): void;
@@ -48,6 +49,7 @@ export function HomePage({
   onNewSheet,
   onNewWord,
   onSheetToPdf,
+  onWordToPdf,
   onOpenPath,
   onRemoveRecent,
   onClearMissingRecent,
@@ -305,13 +307,30 @@ export function HomePage({
                   </div>
                 </div>
               </button>
+
+              <button
+                type="button"
+                data-testid="btn-open-word-to-pdf"
+                onClick={onWordToPdf}
+                className="flex w-full items-start gap-3 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/50"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-sm font-semibold text-indigo-700">
+                  文
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-zinc-900">文字转 PDF</div>
+                  <div className="mt-0.5 text-xs text-zinc-500">
+                    将 .docx / .md / .txt 转为可检索矢量 PDF，保留表格与图片
+                  </div>
+                </div>
+              </button>
             </section>
           </aside>
         </div>
 
         {/* 底部说明（设计 §5：Windows 默认程序提示） */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-          <span>提示：Windows 10/11 下可在任意 .pdf / .xlsx / .csv 右键「打开方式」中将开卷办公设为默认程序。</span>
+          <span>提示：Windows 10/11 下可在任意 .pdf / .xlsx / .csv / .docx / .md / .txt 右键「打开方式」中将开卷办公设为默认程序。</span>
           {appInfo !== undefined && (
             <span>
               版本 {appInfo.version}
