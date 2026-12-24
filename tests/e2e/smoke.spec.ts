@@ -930,3 +930,73 @@ test('W3 文字高阶工具：标题大纲导航、Ctrl+H 全部替换与单次�
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test('W4 文字打印设置、一键导出矢量 PDF 并在本应用打开检索中文、首页文字转 PDF 入口', async () => {
+  if (!existsSync(WORD_STYLES_DOCX)) {
+    console.warn(`[test:e2e] 跳过 W4 用例：样本不存在（${WORD_STYLES_DOCX}）`);
+    test.skip();
+    return;
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), 'kaijuan-w4-e2e-'));
+  const docCopy = join(workDir, 'styles-w4.docx');
+  copyFileSync(WORD_STYLES_DOCX, docCopy);
+  const expectedPdf = join(workDir, 'styles-w4_转PDF.pdf');
+
+  const { app, cleanup } = await launchIsolated([docCopy]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.getByTestId('word-workspace')).toBeVisible({ timeout: 25_000 });
+    const prose = win.locator('[data-testid="word-workspace"] .kaijuan-word-prose');
+    await expect(prose).toContainText('2026年度技术架构评审报告');
+
+    // 1. Ctrl+P 唤起文字页面设置与打印弹窗，取消后正常关闭
+    await win.keyboard.press('Control+p');
+    await expect(win.getByTestId('dialog-word-print')).toBeVisible({ timeout: 10_000 });
+    await win.getByTestId('dialog-word-print').getByRole('button', { name: '取消' }).click();
+    await expect(win.getByTestId('dialog-word-print')).toHaveCount(0);
+
+    // 2. 点击「导出 PDF」→ 自动派生同目录 _转PDF.pdf（绝不覆盖源 .docx）→ 导出矢量 PDF
+    await win.getByTestId('word-btn-export-pdf').click();
+    await expect(win.getByTestId('dialog-word-export-pdf')).toBeVisible();
+    await expect(win.getByTestId('input-word-pdf-output')).toHaveValue(expectedPdf);
+    await win.getByTestId('btn-confirm-word-export-pdf').click();
+
+    await expect(win.getByTestId('word-pdf-result-box')).toContainText('已导出矢量 PDF', { timeout: 25_000 });
+    expect(existsSync(expectedPdf)).toBe(true);
+    const pdfBuf = readFileSync(expectedPdf);
+    expect(pdfBuf.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(pdfBuf.byteLength).toBeGreaterThan(5_000);
+
+    // 3. 一键「在开卷办公中打开」→ 同窗口蓝标文字 + 红标 PDF 共存，PDFium 可 Ctrl+F 检索中文与表格金额
+    await win.getByTestId('btn-open-exported-word-pdf').click();
+    await expect(win.getByTestId('status-page')).toContainText('共 ', { timeout: 20_000 });
+    await expect(win.locator('[data-kind="word"]')).toHaveCount(1);
+    await expect(win.locator('[data-kind="pdf"]')).toHaveCount(1);
+
+    await win.keyboard.press('Control+f');
+    await win.getByLabel('查找文字').fill('2026年度技术架构评审报告');
+    await expect(win.getByTestId('search-counter')).not.toHaveText('0 / 0', { timeout: 15_000 });
+    await win.getByLabel('查找文字').fill('128,500.00');
+    await expect(win.getByTestId('search-counter')).not.toHaveText('0 / 0', { timeout: 15_000 });
+    await win.getByLabel('关闭搜索').click();
+
+    // 4. 切回首页，验证「文字转 PDF」快捷入口与最近文件分类筛选
+    await win.getByTestId('tab-home').click();
+    await expect(win.getByTestId('btn-open-word-to-pdf')).toBeVisible();
+    const recentList = win.getByTestId('recent-list');
+    await expect(recentList).toContainText('styles-w4.docx');
+    await expect(recentList).toContainText('styles-w4_转PDF.pdf');
+
+    await win.getByTestId('recent-filter-word').click();
+    await expect(recentList).toContainText('styles-w4.docx');
+    await expect(recentList).not.toContainText('styles-w4_转PDF.pdf');
+
+    await win.getByTestId('recent-filter-pdf').click();
+    await expect(recentList).toContainText('styles-w4_转PDF.pdf');
+    await expect(recentList).not.toContainText('styles-w4.docx');
+  } finally {
+    await cleanup();
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

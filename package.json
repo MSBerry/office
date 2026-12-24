@@ -1,6 +1,6 @@
 {
   "name": "kaijuan-office",
-  "version": "1.3.0-alpha.1",
+  "version": "1.4.0-alpha.1",
   "description": "开卷办公：Windows 本地离线办公套件（PDF 阅读批注转换 OCR + 电子表格 + 文字文档）",
   "author": "MSBerry",
   "private": true,

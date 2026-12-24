@@ -4,6 +4,34 @@
 
 export type WordSourceFormat = 'docx' | 'md' | 'txt';
 export type WordTextEncoding = 'utf-8-bom' | 'utf-8' | 'gb18030';
+export type WordPaperSize = 'A4' | 'A3' | 'Letter';
+export type WordPrintOrientation = 'portrait' | 'landscape';
+
+export interface WordPrintOptions {
+  paperSize: WordPaperSize;
+  orientation: WordPrintOrientation;
+  marginTopMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  marginRightMm: number;
+  showHeader: boolean;
+  showFooter: boolean;
+  showPageNumbers: boolean;
+  headerText?: string;
+  footerText?: string;
+}
+
+export const DEFAULT_WORD_PRINT_OPTIONS: WordPrintOptions = {
+  paperSize: 'A4',
+  orientation: 'portrait',
+  marginTopMm: 25.4,
+  marginBottomMm: 25.4,
+  marginLeftMm: 31.8,
+  marginRightMm: 31.8,
+  showHeader: true,
+  showFooter: true,
+  showPageNumbers: true,
+};
 
 export interface WordScanResult {
   kind: 'ok' | 'encrypted' | 'corrupt';

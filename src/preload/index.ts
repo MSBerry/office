@@ -6,11 +6,14 @@ import type {
   AuthorizedFile,
   ExportSheetPdfRequest,
   ExportSheetPdfResult,
+  ExportWordPdfRequest,
+  ExportWordPdfResult,
   KaijuanApi,
   PageNumberOptions,
   PrintImagesRequest,
   PrintResult,
   PrintSheetRequest,
+  PrintWordRequest,
   RecentItem,
   RecoverySaveRequest,
   RecoverySaveSheetRequest,
@@ -71,6 +74,7 @@ const api: KaijuanApi = {
     openImage: (title) => ipcRenderer.invoke(CH.dialogOpenImage, title) as Promise<string | undefined>,
     openImages: (title) => ipcRenderer.invoke(CH.dialogOpenImages, title) as Promise<string[]>,
     openSheet: (title) => ipcRenderer.invoke(CH.dialogOpenSheet, title) as Promise<string | undefined>,
+    openWord: (title) => ipcRenderer.invoke(CH.dialogOpenWord, title) as Promise<string | undefined>,
   },
   files: {
     authorize: (path) => ipcRenderer.invoke(CH.fileAuthorize, path) as Promise<AuthorizedFile>,
@@ -102,10 +106,15 @@ const api: KaijuanApi = {
   print: {
     images: (request: PrintImagesRequest) => ipcRenderer.invoke(CH.printImages, request) as Promise<PrintResult>,
     sheet: (request: PrintSheetRequest) => ipcRenderer.invoke(CH.printSheet, request) as Promise<PrintResult>,
+    word: (request: PrintWordRequest) => ipcRenderer.invoke(CH.printWord, request) as Promise<PrintResult>,
   },
   sheets: {
     exportPdf: (request: ExportSheetPdfRequest) =>
       ipcRenderer.invoke(CH.sheetsExportPdf, request) as Promise<ExportSheetPdfResult>,
+  },
+  word: {
+    exportPdf: (request: ExportWordPdfRequest) =>
+      ipcRenderer.invoke(CH.wordExportPdf, request) as Promise<ExportWordPdfResult>,
   },
   log: {
     write: (message) => ipcRenderer.send(CH.logWrite, message),
