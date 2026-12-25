@@ -166,6 +166,7 @@ function SingleWordEditor({
   const [footerText, setFooterText] = useState(entry.baseAst.footerText ?? '');
   const docUpdatedRef = useRef(onDocUpdated);
   const metaRef = useRef(onDocMetaChange);
+  const metaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   docUpdatedRef.current = onDocUpdated;
   metaRef.current = onDocMetaChange;
 
@@ -174,6 +175,20 @@ function SingleWordEditor({
     const outline = extractOutlineFromDoc(ed.state.doc);
     metaRef.current(entry.docId, stats, outline);
   };
+
+  const scheduleMeta = (ed: Editor): void => {
+    if (metaTimerRef.current !== null) clearTimeout(metaTimerRef.current);
+    metaTimerRef.current = setTimeout(() => {
+      metaTimerRef.current = null;
+      if (!ed.isDestroyed) emitMeta(ed);
+    }, 120);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (metaTimerRef.current !== null) clearTimeout(metaTimerRef.current);
+    };
+  }, []);
 
   const editor = useEditor({
     extensions: [
@@ -207,7 +222,7 @@ function SingleWordEditor({
     },
     onUpdate: ({ editor: ed }) => {
       docUpdatedRef.current(entry.docId, ed);
-      emitMeta(ed);
+      scheduleMeta(ed);
     },
   });
 
