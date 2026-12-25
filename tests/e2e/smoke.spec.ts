@@ -23,6 +23,7 @@ const SHEETS_ADVANCED_XLSX = join(SAMPLES, 'sheets', 'generated', 'advanced-feat
 const SHEETS_FORMULAS_XLSX = join(SAMPLES, 'sheets', 'generated', 'formulas-suite.xlsx');
 const SHEETS_GBK_CSV = join(SAMPLES, 'sheets', 'csv', 'gbk-sales.csv');
 const WORD_STYLES_DOCX = join(SAMPLES, 'word', 'generated', 'styles-matrix.docx');
+const WORD_LONG_100P_DOCX = join(SAMPLES, 'word', 'generated', 'long-100p.docx');
 const WORD_TRACK_CHANGES_DOCX = join(SAMPLES, 'word', 'edge', 'with-track-changes.docx');
 
 async function launchIsolated(extraArgs: string[] = []) {
@@ -998,5 +999,51 @@ test('W4 文字打印设置、一键导出矢量 PDF 并在本应用打开检索
   } finally {
     await cleanup();
     rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('W5 阶段三收官验收：PDF + 表格 + 100页长文档三模块同窗混开切换与第三方许可核对', async () => {
+  if (!existsSync(CONTRACT_PDF) || !existsSync(SHEETS_STYLES_XLSX) || !existsSync(WORD_LONG_100P_DOCX)) {
+    console.warn(`[test:e2e] 跳过 W5 用例：样本不存在（${WORD_LONG_100P_DOCX}）`);
+    test.skip();
+    return;
+  }
+
+  const { app, cleanup } = await launchIsolated([CONTRACT_PDF, SHEETS_STYLES_XLSX, WORD_LONG_100P_DOCX]);
+  try {
+    const win = await app.firstWindow();
+    await expect(win.locator('[data-kind="pdf"]')).toHaveCount(1, { timeout: 25_000 });
+    await expect(win.locator('[data-kind="sheets"]')).toHaveCount(1, { timeout: 25_000 });
+    await expect(win.locator('[data-kind="word"]')).toHaveCount(1, { timeout: 25_000 });
+
+    // 1. 切到 100 页长文字文档标签，验证 6 万字 + 20 张表格顺畅渲染与大纲列表
+    await win.locator('[data-kind="word"]').first().click();
+    await expect(win.getByTestId('word-workspace')).toBeVisible({ timeout: 20_000 });
+    const statusText = await win.getByTestId('word-status-chars').innerText();
+    expect(statusText).toContain('中文字');
+    expect(statusText).toContain('段落');
+    await win.getByTestId('word-btn-outline').click();
+    const outlineItems = win.getByTestId('word-outline-panel').getByTestId('word-outline-item');
+    await expect(outlineItems.first()).toBeVisible({ timeout: 10_000 });
+    expect(await outlineItems.count()).toBeGreaterThanOrEqual(5);
+
+    // 2. 无缝切换到绿标表格与红标 PDF，验证三模块共享窗口无重载崩溃
+    await win.locator('[data-kind="sheets"]').first().click();
+    await expect(win.getByTestId('sheets-workspace')).toBeVisible({ timeout: 20_000 });
+
+    await win.locator('[data-kind="pdf"]').first().click();
+    await expect(win.getByTestId('status-page')).toContainText('共 3 页', { timeout: 15_000 });
+
+    // 3. 核对关于弹窗与第三方许可声明收录 Tiptap / docx / Univer / @office-kit/xlsx
+    await win.getByRole('button', { name: '关于与更新' }).click();
+    await expect(win.getByRole('dialog', { name: '关于开卷办公' })).toBeVisible();
+    await win.getByRole('button', { name: '查看第三方许可声明（THIRD_PARTY_NOTICES）' }).click();
+    await expect(win.getByRole('dialog')).toContainText('@tiptap/core', { timeout: 10_000 });
+    await expect(win.getByRole('dialog')).toContainText('docx');
+    await expect(win.getByRole('dialog')).toContainText('Univer');
+    await expect(win.getByRole('dialog')).toContainText('@office-kit/xlsx');
+    await win.getByRole('button', { name: '关闭关于弹窗' }).click();
+  } finally {
+    await cleanup();
   }
 });
